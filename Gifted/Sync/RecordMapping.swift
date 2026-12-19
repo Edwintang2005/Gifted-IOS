@@ -2,9 +2,9 @@
 //  RecordMapping.swift
 //  Gifted
 //
-//  Converts between SwiftData models and CloudKit records. All of a user's wishlists
-//  live in one custom zone in their private database, which phase 2 will share with
-//  friends as a whole via a zone-wide CKShare.
+//  Converts between SwiftData models and CloudKit records. A user's wishlists live in
+//  two custom zones in their private database: "Wishlists", shared with friends as a
+//  whole via a zone-wide CKShare, and "PrivateWishlists" for private and archived lists.
 //
 
 import CloudKit
@@ -13,7 +13,7 @@ import Foundation
 nonisolated enum CloudSchema {
     /// All of the user's shared lists; friends get read access to the whole zone.
     static let zoneID = CKRecordZone.ID(zoneName: "Wishlists")
-    /// Private lists. This zone is never shared.
+    /// Private and archived lists. This zone is never shared.
     static let privateZoneID = CKRecordZone.ID(zoneName: "PrivateWishlists")
 
     enum RecordType {
@@ -37,6 +37,7 @@ nonisolated enum CloudSchema {
         static let quantity = "quantity"
         static let isReceived = "isReceived"
         static let isArchived = "isArchived"
+        static let isPrivate = "isPrivate"
     }
 
     static func recordID(for id: String, in zone: CKRecordZone.ID = zoneID) -> CKRecord.ID {
@@ -60,6 +61,11 @@ nonisolated extension CKRecord {
         return coder.encodedData
     }
 
+    /// The ID of the record whose system fields these are.
+    static func recordID(fromSystemFields data: Data?) -> CKRecord.ID? {
+        data.flatMap(fromSystemFields)?.recordID
+    }
+
     static func fromSystemFields(_ data: Data) -> CKRecord? {
         guard let coder = try? NSKeyedUnarchiver(forReadingFrom: data) else { return nil }
         coder.requiresSecureCoding = true
@@ -81,14 +87,19 @@ private nonisolated func baseRecord(type: String, id: String, zone: CKRecordZone
 // MARK: - Wishlist
 
 extension Wishlist {
-    var zoneID: CKRecordZone.ID { CloudSchema.zoneID(isPrivate: isPrivate) }
+    /// The zone the list belongs in now. Its last-synced copy may still be elsewhere
+    /// (see `serverRecordID`) until a move between zones has been sent.
+    var zoneID: CKRecordZone.ID { CloudSchema.zoneID(isPrivate: isHiddenFromFriends) }
     var recordID: CKRecord.ID { CloudSchema.recordID(for: id, in: zoneID) }
+    /// Where the server's copy is, as of the last sync; nil if it has never synced.
+    var serverRecordID: CKRecord.ID? { CKRecord.recordID(fromSystemFields: cloudSystemFields) }
 
     func makeRecord() -> CKRecord {
         let record = baseRecord(type: CloudSchema.RecordType.wishlist, id: id, zone: zoneID,
                                 systemFields: cloudSystemFields)
         record[CloudSchema.Field.name] = name
         record[CloudSchema.Field.isArchived] = isArchived
+        record[CloudSchema.Field.isPrivate] = isPrivate
         record[CloudSchema.Field.createdAt] = createdAt
         record[CloudSchema.Field.occasionDate] = occasionDate
         record[CloudSchema.Field.occasionRepeatsYearly] = occasionRepeatsYearly
@@ -101,9 +112,14 @@ extension Wishlist {
         createdAt = fields.createdAt ?? createdAt
         occasionDate = fields.occasionDate
         occasionRepeatsYearly = fields.occasionRepeatsYearly
+        applyVisibility(record)
+    }
+
+    /// Takes private and archived from a record: together they decide the list's zone.
+    func applyVisibility(_ record: CKRecord) {
+        let fields = WishlistRecordFields(record)
         isArchived = fields.isArchived
-        // Which zone it came from is what makes a list private.
-        isPrivate = record.recordID.zoneID == CloudSchema.privateZoneID
+        isPrivate = fields.isPrivate
     }
 }
 
@@ -115,6 +131,8 @@ extension WishItem {
     /// An item lives in the same zone as its list.
     var zoneID: CKRecordZone.ID { wishlist?.zoneID ?? CloudSchema.zoneID }
     var recordID: CKRecord.ID { CloudSchema.recordID(for: id, in: zoneID) }
+    /// Where the server's copy is, as of the last sync; nil if it has never synced.
+    var serverRecordID: CKRecord.ID? { CKRecord.recordID(fromSystemFields: cloudSystemFields) }
 
     func makeRecord(imageFileDirectory: URL = FileManager.default.temporaryDirectory) -> CKRecord {
         let record = baseRecord(type: CloudSchema.RecordType.item, id: id, zone: zoneID,
@@ -157,7 +175,16 @@ extension WishItem {
         isMostWanted = fields.isMostWanted
         quantity = fields.quantity
         isReceived = fields.isReceived
-        imageData = fields.imageData
+        applyImage(fields)
+    }
+
+    /// Takes the record's photo, unless its file couldn't be read: that isn't a removal.
+    func applyImage(_ fields: ItemRecordFields) {
+        switch fields.image {
+        case .none: imageData = nil
+        case .data(let data): imageData = data
+        case .unreadable: break
+        }
         imageNeedsUpload = false
     }
 
@@ -169,13 +196,24 @@ extension WishItem {
 /// The values of a WishItem record, read once for both the user's own items and the
 /// read-only copies of friends' items.
 nonisolated struct ItemRecordFields {
+    enum Image: Equatable {
+        case none
+        case data(Data)
+        /// The record has a photo but its file isn't available (e.g. not downloaded).
+        case unreadable
+    }
+
     var title: String?
     var price: Decimal?
     var currencyCode: String?
     var link: URL?
     var notes: String
     var createdAt: Date?
-    var imageData: Data?
+    var image: Image
+    var imageData: Data? {
+        if case .data(let data) = image { return data }
+        return nil
+    }
     var wishlistRecordName: String?
     // Added after 1.0's first records; missing on older ones, hence the defaults.
     var isMostWanted = false
@@ -192,8 +230,11 @@ nonisolated struct ItemRecordFields {
         notes = record[CloudSchema.Field.notes] as? String ?? ""
         createdAt = record[CloudSchema.Field.createdAt] as? Date
         // Records from the server carry every field, so a missing image means it was removed.
-        let asset = record[CloudSchema.Field.image] as? CKAsset
-        imageData = asset?.fileURL.flatMap { try? Data(contentsOf: $0) }
+        if let asset = record[CloudSchema.Field.image] as? CKAsset {
+            image = asset.fileURL.flatMap { try? Data(contentsOf: $0) }.map(Image.data) ?? .unreadable
+        } else {
+            image = .none
+        }
         wishlistRecordName = (record[CloudSchema.Field.wishlist] as? CKRecord.Reference)?.recordID.recordName
         isMostWanted = record[CloudSchema.Field.isMostWanted] as? Bool ?? false
         quantity = max(1, record[CloudSchema.Field.quantity] as? Int ?? 1)
@@ -208,6 +249,7 @@ nonisolated struct WishlistRecordFields {
     var occasionDate: Date?
     var occasionRepeatsYearly: Bool
     var isArchived: Bool
+    var isPrivate: Bool
 
     init(_ record: CKRecord) {
         name = record[CloudSchema.Field.name] as? String
@@ -215,6 +257,9 @@ nonisolated struct WishlistRecordFields {
         occasionDate = record[CloudSchema.Field.occasionDate] as? Date
         occasionRepeatsYearly = record[CloudSchema.Field.occasionRepeatsYearly] as? Bool ?? true
         isArchived = record[CloudSchema.Field.isArchived] as? Bool ?? false
+        // Lists made private before this field existed are known by their zone.
+        isPrivate = record[CloudSchema.Field.isPrivate] as? Bool
+            ?? (record.recordID.zoneID.zoneName == CloudSchema.privateZoneID.zoneName)
     }
 }
 
@@ -242,7 +287,11 @@ extension FriendItem {
         isMostWanted = fields.isMostWanted
         quantity = fields.quantity
         isReceived = fields.isReceived
-        imageData = fields.imageData
+        switch fields.image {
+        case .none: imageData = nil
+        case .data(let data): imageData = data
+        case .unreadable: break
+        }
     }
 }
 

@@ -19,7 +19,8 @@ final class Wishlist {
     var occasionRepeatsYearly: Bool = true
     /// Private lists live in an iCloud zone that's never shared, so friends can't see them.
     var isPrivate: Bool = false
-    /// Done with, e.g. after the occasion. Hidden from friends and tucked away in the list menu.
+    /// Done with, e.g. after the occasion. Tucked away in the list menu and, like a private
+    /// list, kept in the never-shared zone so friends can't see it.
     var isArchived: Bool = false
 
     @Relationship(deleteRule: .cascade, inverse: \WishItem.wishlist)
@@ -36,6 +37,11 @@ final class Wishlist {
         self.name = name
         self.createdAt = createdAt
     }
+}
+
+extension Wishlist {
+    /// Private and archived lists are both kept out of the zone friends can read.
+    var isHiddenFromFriends: Bool { isPrivate || isArchived }
 }
 
 @Model

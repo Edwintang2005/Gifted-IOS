@@ -150,7 +150,10 @@ struct WishlistScreen: View {
                 Button("New Wishlist…", systemImage: "plus") { showPrompt(.create) }
                 Button("Rename…", systemImage: "pencil") { showPrompt(.rename) }
                 Button("Occasion Date…", systemImage: "calendar") { editingOccasion = true }
-                if list.isPrivate {
+                // Archived lists are hidden from friends whatever their privacy.
+                if list.isArchived {
+                    EmptyView()
+                } else if list.isPrivate {
                     Button("Show to Friends", systemImage: "person.2") { library.setPrivate(list, false) }
                 } else {
                     Button("Make Private", systemImage: "lock") { confirmingPrivate = true }

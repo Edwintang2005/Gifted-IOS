@@ -85,6 +85,12 @@ final class FriendsSync {
         lastError = nil
         notice = nil
         defer { isJoining = false }
+        // A circle might be about this user. Only join once it's certain who they are,
+        // so a circle about them is recognised (and left) before anything is shown.
+        if isCircle, let identity, await identity.refresh() == nil {
+            lastError = "Couldn't confirm your iCloud account, so the circle wasn't opened. Check you're online and signed in to iCloud, then open the invite again."
+            return
+        }
         do {
             _ = try await container.accept(metadata)
             if !isCircle {
@@ -114,6 +120,29 @@ final class FriendsSync {
 
     func clearNotice() {
         notice = nil
+    }
+
+    /// Leaves every friend's share and every circle this user was invited to, and
+    /// forgets them on this device. Throws, changing nothing, if iCloud can't be reached.
+    func leaveEverything() async throws {
+        let database = container.sharedCloudDatabase
+        do {
+            let zoneIDs = try await database.allRecordZones().map(\.zoneID)
+            if !zoneIDs.isEmpty {
+                _ = try await database.modifyRecordZones(saving: [], deleting: zoneIDs)
+            }
+        } catch let error as CKError where error.code == .notAuthenticated {
+            // Signed out: there are no shares to leave.
+        } catch {
+            logger.error("Couldn't leave shares: \(error)")
+            throw SyncManager.DeleteError.iCloudUnavailable
+        }
+        store.removeAllFriends()
+        circles.removeAllCircles(ownedByMe: false)
+        save()
+        try? FileManager.default.removeItem(at: stateURL)
+        engine = nil
+        start()
     }
 
     /// Leaves any circle that turned out to be about this user. Covers circles fetched
@@ -176,6 +205,8 @@ extension FriendsSync {
 
 extension FriendsSync: CKSyncEngineDelegate {
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        // A replaced engine (after an account change) may still deliver late events.
+        guard syncEngine === engine else { return }
         switch event {
         case .stateUpdate(let update):
             saveState(update.stateSerialization)
@@ -183,7 +214,10 @@ extension FriendsSync: CKSyncEngineDelegate {
         case .accountChange(let change):
             switch change.changeType {
             case .signOut, .switchAccounts:
-                // Shares were accepted by the previous account.
+                // Shares were accepted by the previous account, and its identity no
+                // longer applies: forget it so the new account's circles stay hidden
+                // until it's known who they're for.
+                identity?.reset()
                 store.removeAllFriends()
                 circles.removeAllCircles(ownedByMe: false)
                 save()

@@ -93,6 +93,12 @@ final class Notifier: NSObject {
 
     // MARK: - Occasion reminders
 
+    /// Clears every scheduled and delivered notification, e.g. after deleting all data.
+    func removeAll() {
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+    }
+
     /// Replaces all scheduled occasion reminders with ones for the current data.
     func rescheduleOccasionReminders(context: ModelContext, me: String?) async {
         let pending = await center.pendingNotificationRequests()

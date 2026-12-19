@@ -37,7 +37,7 @@ nonisolated enum PageMetadataParser {
         // prices in cents (Shopify's product JSON says 10000 for $100).
         let structuredData = jsonLDBlocks(in: html).joined(separator: "\n")
         let priceText = first(of: ["product:price:amount", "og:price:amount", "price"], in: meta)
-            ?? firstCapture(#""(?:price|lowPrice)"\s*:\s*"?([0-9][0-9.,]*)"#, in: structuredData)
+            ?? firstCapture(#""(?:price|lowPrice)"\s*:\s*"?([0-9]+(?:[.,][0-9]+)*)"#, in: structuredData)
         result.price = priceText.flatMap(PriceParser.parse).flatMap { $0 > 0 ? $0 : nil }
 
         let currency = first(of: ["product:price:currency", "og:price:currency", "pricecurrency"], in: meta)

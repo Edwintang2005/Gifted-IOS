@@ -112,11 +112,41 @@ extension FriendItem: GiftPresentable {}
 
 // MARK: - Occasions
 
+/// An occasion is a calendar day, not a moment: 14 March is 14 March for friends in any
+/// time zone. It's stored as midday UTC on that day and turned back into the same day in
+/// the viewer's own calendar. Dates saved before this (any other time of day) are read
+/// as moments, as they were then.
+nonisolated enum OccasionDay {
+    private static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }()
+
+    /// The day `date` falls on in `calendar`, in its stored form.
+    static func stored(_ date: Date, calendar: Calendar = .current) -> Date {
+        let day = calendar.dateComponents([.year, .month, .day], from: date)
+        return utc.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12)) ?? date
+    }
+
+    /// The stored day as midday on that day in `calendar`.
+    static func local(_ stored: Date, calendar: Calendar = .current) -> Date {
+        let parts = utc.dateComponents([.year, .month, .day, .hour, .minute, .second, .nanosecond], from: stored)
+        guard parts.hour == 12, parts.minute == 0, parts.second == 0, (parts.nanosecond ?? 0) < 1_000_000 else {
+            return stored
+        }
+        return calendar.date(from: DateComponents(year: parts.year, month: parts.month, day: parts.day, hour: 12))
+            ?? stored
+    }
+}
+
 /// A list's occasion date. Birthdays and Christmas come round every year, so by default
 /// only the day and month matter and the countdown is always to the next one.
 nonisolated enum Occasion {
+    /// `date` is an occasion as stored (see `OccasionDay`).
     static func nextDate(from date: Date, repeatsYearly: Bool, now: Date = .now,
                          calendar: Calendar = .current) -> Date? {
+        let date = OccasionDay.local(date, calendar: calendar)
         let today = calendar.startOfDay(for: now)
         guard repeatsYearly else {
             let day = calendar.startOfDay(for: date)
@@ -124,8 +154,10 @@ nonisolated enum Occasion {
         }
         let parts = calendar.dateComponents([.month, .day], from: date)
         // Search from just before today so an occasion that's today counts as today.
+        // A 29 February birthday falls on the 28th in other years.
         return calendar.nextDate(after: today.addingTimeInterval(-1), matching: parts,
-                                 matchingPolicy: .nextTimePreservingSmallerComponents)
+                                 matchingPolicy: .previousTimePreservingSmallerComponents)
+            .map { calendar.startOfDay(for: $0) }
     }
 
     static func daysUntil(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> Int {

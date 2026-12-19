@@ -6,6 +6,7 @@
 //  queued for iCloud in one place. Views read with @Query and write with Library.
 //
 
+import CloudKit
 import Foundation
 import Observation
 import os
@@ -81,37 +82,44 @@ final class Library {
 
     /// Sets or clears the date a list is for. Friends see the countdown.
     func setOccasion(of list: Wishlist, date: Date?, repeatsYearly: Bool) {
-        list.occasionDate = date
+        list.occasionDate = date.map { OccasionDay.stored($0) }
         list.occasionRepeatsYearly = repeatsYearly
         list.needsUpload = true
         commit(saved: [list.id])
     }
 
     func delete(_ list: Wishlist) {
-        let ids = [list.id] + list.items.map(\.id)
-        let wasPrivate = list.isPrivate
+        let recordIDs = Self.copies(of: list) + list.items.flatMap { Self.copies(of: $0) }
         context.delete(list) // Cascades to its items.
-        commit(deleted: ids, fromPrivateZone: wasPrivate)
+        commit(deleted: recordIDs)
     }
 
-    /// Makes a list private (friends can no longer see it) or shares it again. The list
-    /// and its gifts move to the other iCloud zone: deleted from one, created in the other.
+    /// Makes a list private (friends can no longer see it) or shares it again.
     func setPrivate(_ list: Wishlist, _ isPrivate: Bool) {
         guard list.isPrivate != isPrivate else { return }
-        let ids = [list.id] + list.items.map(\.id)
-        let wasPrivate = list.isPrivate
-        list.isPrivate = isPrivate
-        resetForNewZone(list)
-        list.items.forEach(resetForNewZone)
-        commit(saved: ids, deleted: ids, fromPrivateZone: wasPrivate)
+        changeVisibility(of: list) { $0.isPrivate = isPrivate }
     }
 
     /// Archived lists are hidden from friends and tucked away in the list menu.
     func setArchived(_ list: Wishlist, _ isArchived: Bool) {
         guard list.isArchived != isArchived else { return }
-        list.isArchived = isArchived
+        changeVisibility(of: list) { $0.isArchived = isArchived }
+    }
+
+    /// When a change hides a list from friends or shows it again, the list and its gifts
+    /// move to the other iCloud zone: deleted from one, created in the other.
+    private func changeVisibility(of list: Wishlist, _ change: (Wishlist) -> Void) {
+        let oldZone = list.zoneID
+        change(list)
         list.needsUpload = true
-        commit(saved: [list.id])
+        guard list.zoneID != oldZone else {
+            commit(saved: [list.id])
+            return
+        }
+        let objects = [list.id] + list.items.map(\.id)
+        let oldCopies = Self.copies(of: list, inZone: oldZone) + list.items.flatMap { Self.copies(of: $0, inZone: oldZone) }
+        list.items.forEach(prepareForNewZone)
+        commit(saved: objects, deleted: oldCopies.filter { $0.zoneID != list.zoneID })
     }
 
     // MARK: - Items
@@ -162,23 +170,23 @@ final class Library {
 
     func move(_ item: WishItem, to list: Wishlist) {
         guard item.wishlist?.id != list.id else { return }
-        let wasPrivate = item.wishlist?.isPrivate ?? false
+        let oldZone = item.zoneID
+        let oldCopies = Self.copies(of: item, inZone: oldZone)
         item.wishlist = list
         item.needsUpload = true
-        if wasPrivate != list.isPrivate {
-            // Between a shared and a private list, so the record changes zone too.
-            resetForNewZone(item)
-            commit(saved: [item.id], deleted: [item.id], fromPrivateZone: wasPrivate)
+        if oldZone != item.zoneID {
+            // Between a shared and a hidden list, so the record changes zone too.
+            prepareForNewZone(item)
+            commit(saved: [item.id], deleted: oldCopies.filter { $0.zoneID != item.zoneID })
         } else {
             commit(saved: [item.id])
         }
     }
 
     func delete(_ item: WishItem) {
-        let id = item.id
-        let wasPrivate = item.wishlist?.isPrivate ?? false
+        let recordIDs = Self.copies(of: item)
         context.delete(item)
-        commit(deleted: [id], fromPrivateZone: wasPrivate)
+        commit(deleted: recordIDs)
     }
 
     // MARK: - Share extension inbox
@@ -213,20 +221,30 @@ final class Library {
         try? context.fetch(FetchDescriptor<Wishlist>(predicate: #Predicate { $0.id == id })).first
     }
 
-    /// A record in a new zone is a new record: forget the old one's metadata and upload
-    /// everything, photo included.
-    private func resetForNewZone(_ list: Wishlist) {
-        list.cloudSystemFields = nil
-        list.needsUpload = true
-    }
-
-    private func resetForNewZone(_ item: WishItem) {
-        item.cloudSystemFields = nil
+    /// A record in a new zone is a new record, so everything is uploaded, photo included.
+    /// The old system fields are kept: they say where the old copy is, and that the
+    /// object has synced before.
+    private func prepareForNewZone(_ item: WishItem) {
         item.needsUpload = true
         item.imageNeedsUpload = item.imageData != nil
     }
 
-    private func commit(saved: [String] = [], deleted: [String] = [], fromPrivateZone: Bool = false) {
+    /// Every record an object may have in iCloud: where it belongs, and where its last
+    /// synced copy is if that's elsewhere (e.g. a move not yet sent).
+    private static func copies(of list: Wishlist, inZone zone: CKRecordZone.ID? = nil) -> [CKRecord.ID] {
+        unique([CloudSchema.recordID(for: list.id, in: zone ?? list.zoneID), list.serverRecordID])
+    }
+
+    private static func copies(of item: WishItem, inZone zone: CKRecordZone.ID? = nil) -> [CKRecord.ID] {
+        unique([CloudSchema.recordID(for: item.id, in: zone ?? item.zoneID), item.serverRecordID])
+    }
+
+    private static func unique(_ ids: [CKRecord.ID?]) -> [CKRecord.ID] {
+        var seen = Set<CKRecord.ID>()
+        return ids.compactMap { $0 }.filter { seen.insert($0).inserted }
+    }
+
+    private func commit(saved: [String] = [], deleted: [CKRecord.ID] = []) {
         do {
             try context.save()
         } catch {
@@ -234,7 +252,7 @@ final class Library {
             return
         }
         // Deletes first: a move deletes from the old zone and saves into the new one.
-        if !deleted.isEmpty { sync?.recordDeletes(deleted, inPrivateZone: fromPrivateZone) }
+        if !deleted.isEmpty { sync?.recordDeletes(deleted) }
         if !saved.isEmpty { sync?.recordSaves(saved) }
     }
 }

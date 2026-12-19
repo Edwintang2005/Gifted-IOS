@@ -40,6 +40,9 @@ nonisolated enum CircleSchema {
         static let isBought = "isBought"
         static let amount = "amount"
         static let isPaid = "isPaid"
+        /// Identifies one claim on a gift, so pledges made to it can't attach to a later
+        /// claim on the same gift (claims reuse the gift's record name).
+        static let claimID = "claimID"
     }
 
     static func newZoneID() -> CKRecordZone.ID {
@@ -50,8 +53,9 @@ nonisolated enum CircleSchema {
         "claim-\(itemRecordName)"
     }
 
-    static func contributionRecordName(itemRecordName: String, memberID: String) -> String {
-        "contrib-\(itemRecordName)-\(memberID)"
+    /// One pledge per member per claim. Claims from before claim IDs have an empty one.
+    static func contributionRecordName(itemRecordName: String, claimID: String, memberID: String) -> String {
+        claimID.isEmpty ? "contrib-\(itemRecordName)-\(memberID)" : "contrib-\(itemRecordName)-\(claimID)-\(memberID)"
     }
 }
 
@@ -111,6 +115,7 @@ extension CircleClaim {
         mode = record[F.mode] as? String ?? mode
         memberID = record[F.memberID] as? String ?? memberID
         memberName = record[F.memberName] as? String ?? memberName
+        claimID = record[F.claimID] as? String ?? ""
         isBought = (record[F.isBought] as? Bool) ?? false
         createdAt = record[F.createdAt] as? Date ?? createdAt
         cloudSystemFields = record.encodedSystemFields
@@ -123,6 +128,7 @@ extension CircleContribution {
         itemRecordName = record[F.itemRecordName] as? String ?? itemRecordName
         memberID = record[F.memberID] as? String ?? memberID
         memberName = record[F.memberName] as? String ?? memberName
+        claimID = record[F.claimID] as? String ?? ""
         amount = DecimalField.decode(record[F.amount]) ?? amount
         currencyCode = record[F.currencyCode] as? String ?? currencyCode
         isPaid = (record[F.isPaid] as? Bool) ?? false
@@ -168,7 +174,7 @@ nonisolated enum CircleRecordBuilder {
     }
 
     static func claim(zoneID: CKRecordZone.ID, gift: GiftSnapshot, mode: ClaimMode,
-                      memberID: String, memberName: String) -> CKRecord {
+                      memberID: String, memberName: String, claimID: String = UUID().uuidString) -> CKRecord {
         let recordName = CircleSchema.claimRecordName(itemRecordName: gift.itemRecordName)
         let record = CKRecord(recordType: CircleSchema.RecordType.claim,
                               recordID: CKRecord.ID(recordName: recordName, zoneID: zoneID))
@@ -179,19 +185,22 @@ nonisolated enum CircleRecordBuilder {
         record[F.mode] = mode.rawValue
         record[F.memberID] = memberID
         record[F.memberName] = memberName
+        record[F.claimID] = claimID
         record[F.isBought] = false
         record[F.createdAt] = Date.now
         return record
     }
 
-    static func contribution(zoneID: CKRecordZone.ID, itemRecordName: String, amount: Decimal,
+    static func contribution(zoneID: CKRecordZone.ID, itemRecordName: String, claimID: String, amount: Decimal,
                              currencyCode: String, memberID: String, memberName: String,
                              existingSystemFields: Data? = nil) -> CKRecord {
-        let recordName = CircleSchema.contributionRecordName(itemRecordName: itemRecordName, memberID: memberID)
+        let recordName = CircleSchema.contributionRecordName(itemRecordName: itemRecordName, claimID: claimID,
+                                                             memberID: memberID)
         let record = existingSystemFields.flatMap(CKRecord.fromSystemFields)
             ?? CKRecord(recordType: CircleSchema.RecordType.contribution,
                         recordID: CKRecord.ID(recordName: recordName, zoneID: zoneID))
         record[F.itemRecordName] = itemRecordName
+        record[F.claimID] = claimID
         record[F.amount] = DecimalField.encode(amount)
         record[F.currencyCode] = currencyCode
         record[F.memberID] = memberID

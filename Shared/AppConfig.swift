@@ -36,4 +36,8 @@ nonisolated enum AppConfig {
     static var inboxURL: URL {
         sharedContainerURL.appending(path: "Inbox", directoryHint: .isDirectory)
     }
+
+    /// Also entered in App Store Connect.
+    static let privacyPolicyURL = URL(string: "https://github.com/Edwintang2005/Gifted-IOS/blob/main/PRIVACY.md")!
+    static let supportURL = URL(string: "https://github.com/Edwintang2005/Gifted-IOS/issues")!
 }
