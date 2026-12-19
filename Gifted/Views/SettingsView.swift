@@ -3,10 +3,14 @@
 //  Gifted
 //
 
+import SwiftData
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @Environment(SyncManager.self) private var sync
+    @Environment(Notifier.self) private var notifier
+    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -49,6 +53,8 @@ struct SettingsView: View {
                     Text(accountFooter)
                 }
 
+                notificationsSection
+
                 Section("About") {
                     LabeledContent("Version", value: Bundle.main.versionString)
                 }
@@ -60,7 +66,34 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .task { await sync.refreshAccountStatus() }
+            .task {
+                await sync.refreshAccountStatus()
+                await notifier.refreshStatus()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var notificationsSection: some View {
+        Section {
+            switch notifier.status {
+            case .notDetermined:
+                Button("Turn On Notifications") { Task { await notifier.requestAuthorization() } }
+            case .denied:
+                Button("Allow in Settings") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                }
+            default:
+                ForEach(Notifier.Kind.allCases) { kind in
+                    NotificationToggle(kind: kind)
+                }
+            }
+        } header: {
+            Text("Notifications")
+        } footer: {
+            Text(notifier.status == .denied
+                 ? "Notifications are off for Gifted in the Settings app."
+                 : "When friends add gifts, when someone claims or splits a gift in your circles, and before friends\u{2019} occasions. You\u{2019}re never told anything about your own gifts.")
         }
     }
 
@@ -101,5 +134,30 @@ private extension Bundle {
         let version = infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = infoDictionary?["CFBundleVersion"] as? String ?? "?"
         return "\(version) (\(build))"
+    }
+}
+
+private struct NotificationToggle: View {
+    let kind: Notifier.Kind
+    @AppStorage private var isOn: Bool
+    @Environment(Notifier.self) private var notifier
+    @Environment(\.modelContext) private var modelContext
+    @Environment(CloudIdentity.self) private var identity
+
+    init(kind: Notifier.Kind) {
+        self.kind = kind
+        _isOn = AppStorage(wrappedValue: true, kind.defaultsKey)
+    }
+
+    var body: some View {
+        Toggle(kind.title, isOn: $isOn)
+            .onChange(of: isOn) {
+                // Reminders are scheduled ahead of time, so update them straight away.
+                if kind == .occasions {
+                    Task {
+                        await notifier.rescheduleOccasionReminders(context: modelContext, me: identity.userRecordName)
+                    }
+                }
+            }
     }
 }

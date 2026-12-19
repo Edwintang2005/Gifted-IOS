@@ -2,9 +2,10 @@
 //  FriendsSync.swift
 //  Gifted
 //
-//  Mirrors the wishlists friends have shared with this user. Each accepted invite
-//  appears as one zone (the friend's "Wishlists" zone) in the user's shared database.
-//  Friends' data is read-only, so this engine only ever fetches; the one change it
+//  Mirrors everything other people have shared with this user. Each accepted invite
+//  appears as one zone in the user's shared database: a friend's "Wishlists" zone, or
+//  a "Circle-…" zone for a gift circle someone invited them to. This engine only ever
+//  fetches (circle changes are written directly by CircleService); the one change it
 //  sends is deleting a zone, which is how a participant leaves a share.
 //
 
@@ -20,9 +21,14 @@ final class FriendsSync {
     private(set) var lastError: String?
     /// Set after an invite is accepted so the UI can show the new friend.
     private(set) var lastJoinedOwnerName: String?
+    /// A one-off message, e.g. after leaving a circle that turned out to be about this user.
+    private(set) var notice: String?
+    /// Called with friends' and circle members' changes worth notifying about.
+    @ObservationIgnored var onEvents: (([GiftEvent]) -> Void)?
 
     @ObservationIgnored private let modelContext: ModelContext
     @ObservationIgnored private let store: FriendStore
+    @ObservationIgnored private let identity: CloudIdentity?
     @ObservationIgnored private let stateURL: URL
     @ObservationIgnored private var engine: CKSyncEngine?
     @ObservationIgnored private lazy var container = CKContainer(identifier: AppConfig.cloudKitContainerID)
@@ -30,11 +36,17 @@ final class FriendsSync {
 
     init(
         modelContext: ModelContext,
+        identity: CloudIdentity? = nil,
         stateURL: URL = .applicationSupportDirectory.appending(path: "SharedSyncEngineState.json")
     ) {
         self.modelContext = modelContext
         self.store = FriendStore(context: modelContext)
+        self.identity = identity
         self.stateURL = stateURL
+    }
+
+    private var circles: CircleStore {
+        CircleStore(context: modelContext, myUserRecordName: identity?.userRecordName)
     }
 
     func start() {
@@ -57,22 +69,30 @@ final class FriendsSync {
 
     // MARK: - Joining and leaving
 
-    /// Called when the user opens a friend's invite link.
+    /// Called when the user opens an invite link: a friend's wishlists or a gift circle.
     func accept(_ metadata: CKShare.Metadata) async {
-        let ownerName = metadata.share.recordID.zoneID.ownerName
+        let zoneID = metadata.share.recordID.zoneID
+        let ownerName = zoneID.ownerName
+        let isCircle = ZoneKind(zoneID) == .circle
         guard metadata.participantRole != .owner else {
-            lastError = "That's your own invite link. Send it to friends so they can see your wishlists."
+            lastError = isCircle
+                ? "That's the invite for your own circle. Send it to the other gifters."
+                : "That's your own invite link. Send it to friends so they can see your wishlists."
             return
         }
 
         isJoining = true
         lastError = nil
+        notice = nil
         defer { isJoining = false }
         do {
             _ = try await container.accept(metadata)
-            store.ensureFriend(ownerName: ownerName, displayName: ShareTitle.ownerDisplayName(for: metadata.share))
-            save()
-            lastJoinedOwnerName = ownerName
+            if !isCircle {
+                store.ensureFriend(ownerName: ownerName,
+                                   displayName: ShareTitle.ownerDisplayName(for: metadata.share))
+                save()
+                lastJoinedOwnerName = ownerName
+            }
             try await engine?.fetchChanges()
         } catch {
             logger.error("Couldn't accept share: \(error)")
@@ -90,6 +110,30 @@ final class FriendsSync {
 
     func clearLastJoined() {
         lastJoinedOwnerName = nil
+    }
+
+    func clearNotice() {
+        notice = nil
+    }
+
+    /// Leaves any circle that turned out to be about this user. Covers circles fetched
+    /// before the user's identity was known.
+    func leaveCirclesAboutMe() {
+        guard let me = identity?.userRecordName else { return }
+        let mine = CloudIdentityConstants.currentUserOwnerName
+        let aboutMe = ((try? modelContext.fetch(FetchDescriptor<GiftCircle>())) ?? [])
+            .filter { $0.zoneOwnerName != mine && $0.recipientOwnerName == me }
+        leaveSurpriseCircles(aboutMe.map { CKRecordZone.ID(zoneName: $0.zoneName, ownerName: $0.zoneOwnerName) })
+    }
+
+    private func leaveSurpriseCircles(_ zoneIDs: [CKRecordZone.ID]) {
+        guard !zoneIDs.isEmpty else { return }
+        for zoneID in zoneIDs {
+            circles.removeCircle(zoneID: zoneID)
+        }
+        engine?.state.add(pendingDatabaseChanges: zoneIDs.map { .deleteZone($0) })
+        save()
+        notice = "Someone's planning a surprise for you, so Gifted left that circle without showing you anything."
     }
 
     // MARK: - Persistence
@@ -118,6 +162,16 @@ final class FriendsSync {
     }
 }
 
+extension FriendsSync {
+    private func removeLocalCopy(of zoneID: CKRecordZone.ID) {
+        switch ZoneKind(zoneID) {
+        case .wishlists: store.removeFriend(ownerName: zoneID.ownerName)
+        case .circle: circles.removeCircle(zoneID: zoneID)
+        case .other: break
+        }
+    }
+}
+
 // MARK: - CKSyncEngineDelegate
 
 extension FriendsSync: CKSyncEngineDelegate {
@@ -131,6 +185,7 @@ extension FriendsSync: CKSyncEngineDelegate {
             case .signOut, .switchAccounts:
                 // Shares were accepted by the previous account.
                 store.removeAllFriends()
+                circles.removeAllCircles(ownedByMe: false)
                 save()
                 try? FileManager.default.removeItem(at: stateURL)
                 engine = nil
@@ -140,25 +195,35 @@ extension FriendsSync: CKSyncEngineDelegate {
             }
 
         case .fetchedDatabaseChanges(let changes):
-            for modification in changes.modifications {
+            for modification in changes.modifications where ZoneKind(modification.zoneID) == .wishlists {
                 store.ensureFriend(ownerName: modification.zoneID.ownerName)
             }
             for deletion in changes.deletions {
-                // The friend stopped sharing, removed this user, or this user left.
-                store.removeFriend(ownerName: deletion.zoneID.ownerName)
+                // The owner stopped sharing, removed this user, or this user left.
+                removeLocalCopy(of: deletion.zoneID)
             }
             save()
 
         case .fetchedRecordZoneChanges(let changes):
-            store.apply(
-                modifications: changes.modifications.map(\.record),
-                deletions: changes.deletions.map { ($0.recordID, $0.recordType) }
+            let records = changes.modifications.map(\.record)
+            let deletions = changes.deletions.map { ($0.recordID, $0.recordType) }
+            let collector = GiftEventCollector()
+            var friendStore = store
+            friendStore.events = collector
+            friendStore.apply(
+                modifications: records.filter { ZoneKind($0.recordID.zoneID) == .wishlists },
+                deletions: deletions.filter { ZoneKind($0.0.zoneID) == .wishlists }
             )
+            var circleStore = circles
+            circleStore.events = collector
+            let aboutMe = circleStore.apply(modifications: records, deletions: deletions)
             save()
+            leaveSurpriseCircles(aboutMe)
+            if !collector.events.isEmpty { onEvents?(collector.events) }
 
         case .sentDatabaseChanges(let sent):
             for zoneID in sent.deletedZoneIDs {
-                store.removeFriend(ownerName: zoneID.ownerName)
+                removeLocalCopy(of: zoneID)
             }
             for (zoneID, error) in sent.failedZoneDeletes {
                 logger.error("Couldn't leave \(zoneID.ownerName)'s share: \(error)")
@@ -174,7 +239,8 @@ extension FriendsSync: CKSyncEngineDelegate {
         }
     }
 
-    /// Friends' wishlists are read-only here, so there are never records to send.
+    /// Friends' wishlists are read-only and circle changes are saved directly, so there
+    /// are never records to send.
     func nextRecordZoneChangeBatch(
         _ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {

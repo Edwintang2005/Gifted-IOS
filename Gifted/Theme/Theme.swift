@@ -28,7 +28,12 @@ extension ShapeStyle where Self == LinearGradient {
     static var brandGradient: LinearGradient {
         LinearGradient(
             colors: [
-                Color(red: 0.196, green: 0.400, blue: 0.380),
+                // Deep green on light backgrounds; lifted in dark mode so it stays readable on black.
+                Color(UIColor { traits in
+                    traits.userInterfaceStyle == .dark
+                        ? UIColor(red: 0.45, green: 0.75, blue: 0.70, alpha: 1)
+                        : UIColor(red: 0.196, green: 0.400, blue: 0.380, alpha: 1)
+                }),
                 Color(red: 0.329, green: 0.698, blue: 0.643),
                 Color(red: 0.701, green: 0.851, blue: 0.467),
             ],

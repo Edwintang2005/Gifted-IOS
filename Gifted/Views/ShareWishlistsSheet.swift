@@ -127,10 +127,21 @@ struct ShareWishlistsSheet: View {
 enum CloudSharingPresenter {
     private static var activeDelegate: SharingDelegate?
 
-    static func present(share: CKShare, container: CKContainer, itemTitle: String, onChange: @escaping () -> Void) {
+    /// Wishlists: friends get read-only access, via invite or anyone with the link.
+    static let wishlistPermissions: UICloudSharingController.PermissionOptions = [.allowReadOnly, .allowPrivate, .allowPublic]
+    /// Gift circles: members can claim and pledge, and only invited people can join, so a
+    /// forwarded link can't reach the person the gifts are for.
+    static let circlePermissions: UICloudSharingController.PermissionOptions = [.allowReadWrite, .allowPrivate]
+
+    static func present(
+        share: CKShare,
+        container: CKContainer,
+        itemTitle: String,
+        permissions: UICloudSharingController.PermissionOptions = wishlistPermissions,
+        onChange: @escaping () -> Void = {}
+    ) {
         let controller = UICloudSharingController(share: share, container: container)
-        // Friends get read-only access; the owner chooses invite-only or anyone with the link.
-        controller.availablePermissions = [.allowReadOnly, .allowPrivate, .allowPublic]
+        controller.availablePermissions = permissions
         let delegate = SharingDelegate(itemTitle: itemTitle, onChange: onChange)
         controller.delegate = delegate
         activeDelegate = delegate

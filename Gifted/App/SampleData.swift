@@ -27,8 +27,11 @@ enum SampleData {
                 title: gift.0, price: gift.1, currencyCode: "AUD",
                 link: URL(string: gift.2), notes: index == 0 ? "Navy if they have it." : "",
                 imageData: swatch(gift.3))
-            library.addItem(draft, to: main, createdAt: .now.addingTimeInterval(Double(-index) * 3600))
+            let item = library.addItem(draft, to: main, createdAt: .now.addingTimeInterval(Double(-index) * 3600))
+            if index == 0 { item.isMostWanted = true }
+            if index == 3 { item.quantity = 2 }
         }
+        main.occasionDate = Calendar.current.date(byAdding: .day, value: 61, to: .now)
         library.addItem(ItemDraft(title: "Hiking boots", price: 249, currencyCode: "AUD"), to: birthday)
     }
 
@@ -44,6 +47,7 @@ enum SampleData {
                                       createdAt: .now.addingTimeInterval(offset))
             context.insert(list)
             list.friend = friend
+            if name == "Birthday" { list.occasionDate = Calendar.current.date(byAdding: .day, value: 23, to: .now) }
             return list
         }
         let gifts: [(String, Decimal?, Color, Int)] = [
@@ -61,6 +65,54 @@ enum SampleData {
             item.createdAt = .now.addingTimeInterval(Double(-index) * 60)
             item.friend = friend
             item.wishlist = lists[gift.3]
+            item.isMostWanted = index == 0
+            item.isReceived = index == 3
+        }
+        try? context.save()
+    }
+
+    /// A pretend gift circle for the sample friend, organised by someone else.
+    static func seedCircleIfNone(_ context: ModelContext) {
+        guard ((try? context.fetchCount(FetchDescriptor<GiftCircle>())) ?? 0) == 0 else { return }
+        let circle = GiftCircle(zoneName: "Circle-sample", zoneOwnerName: "_sample_organiser")
+        context.insert(circle)
+        circle.recipientOwnerName = "_sample_friend"
+        circle.recipientName = "Sam Lee"
+        circle.occasion = "Birthday"
+        circle.occasionDate = Calendar.current.date(byAdding: .day, value: 23, to: .now)
+        circle.organiserID = "_sample_organiser"
+        circle.organiserName = "Jordan"
+        circle.memberNames = ["Jordan Park", "Priya Shah"]
+
+        let polaroid = CircleClaim(circleKey: circle.key, recordName: "claim-gift-0")
+        context.insert(polaroid)
+        polaroid.circle = circle
+        polaroid.itemRecordName = "gift-0"
+        polaroid.itemTitle = "Polaroid Go Generation 2"
+        polaroid.itemPrice = Decimal(string: "129.95")
+        polaroid.memberID = "_sample_organiser"
+        polaroid.memberName = "Jordan"
+
+        let wingspan = CircleClaim(circleKey: circle.key, recordName: "claim-gift-2")
+        context.insert(wingspan)
+        wingspan.circle = circle
+        wingspan.itemRecordName = "gift-2"
+        wingspan.itemTitle = "Board game night: Wingspan"
+        wingspan.itemPrice = 89
+        wingspan.mode = ClaimMode.split.rawValue
+        wingspan.memberID = "_sample_priya"
+        wingspan.memberName = "Priya"
+
+        for (id, name, amount, paid) in [("_sample_priya", "Priya", Decimal(45), true),
+                                         ("_sample_organiser", "Jordan", Decimal(20), false)] {
+            let pledge = CircleContribution(circleKey: circle.key, recordName: "contrib-gift-2-\(id)")
+            context.insert(pledge)
+            pledge.circle = circle
+            pledge.itemRecordName = "gift-2"
+            pledge.memberID = id
+            pledge.memberName = name
+            pledge.amount = amount
+            pledge.isPaid = paid
         }
         try? context.save()
     }

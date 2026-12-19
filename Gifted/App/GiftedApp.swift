@@ -18,6 +18,9 @@ struct GiftedApp: App {
     @State private var sync: SyncManager
     @State private var library: Library
     @State private var friends: FriendsSync
+    @State private var identity: CloudIdentity
+    @State private var circles: CircleService
+    @State private var notifier: Notifier
 
     init() {
         let container: ModelContainer
@@ -33,16 +36,24 @@ struct GiftedApp: App {
         }
         let sync = SyncManager(modelContext: container.mainContext)
         let library = Library(context: container.mainContext, sync: sync)
-        let friends = FriendsSync(modelContext: container.mainContext)
+        let identity = CloudIdentity()
+        let friends = FriendsSync(modelContext: container.mainContext, identity: identity)
+        let circles = CircleService(context: container.mainContext, cloud: LiveCircleCloud(), identity: identity)
+        let notifier = Notifier()
+        sync.identity = identity
+        sync.onEvents = { notifier.post($0) }
+        friends.onEvents = { notifier.post($0) }
 
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-seedSampleData") {
             SampleData.seedIfEmpty(library)
             SampleData.seedFriendIfNone(container.mainContext)
+            SampleData.seedCircleIfNone(container.mainContext)
         }
         #endif
 
         if !AppEnvironment.isRunningTests {
+            identity.start()
             sync.start()
             friends.start()
             ShareInvitations.handler = { metadata in
@@ -54,6 +65,9 @@ struct GiftedApp: App {
         _sync = State(initialValue: sync)
         _library = State(initialValue: library)
         _friends = State(initialValue: friends)
+        _identity = State(initialValue: identity)
+        _circles = State(initialValue: circles)
+        _notifier = State(initialValue: notifier)
     }
 
     var body: some Scene {
@@ -63,14 +77,22 @@ struct GiftedApp: App {
                 .environment(sync)
                 .environment(library)
                 .environment(friends)
+                .environment(identity)
+                .environment(circles)
+                .environment(notifier)
         }
         .modelContainer(modelContainer)
         .onChange(of: scenePhase, initial: true) { _, phase in
             guard phase == .active, !AppEnvironment.isRunningTests else { return }
             library.importInbox()
             Task {
+                await identity.refresh()
                 await sync.syncNow()
                 await friends.syncNow()
+                friends.leaveCirclesAboutMe()
+                await notifier.refreshStatus()
+                await notifier.rescheduleOccasionReminders(context: modelContainer.mainContext,
+                                                           me: identity.userRecordName)
             }
         }
     }

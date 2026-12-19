@@ -12,6 +12,8 @@ import SwiftData
 
 struct FriendStore {
     let context: ModelContext
+    /// Receives "friend added gifts" events, if set.
+    var events: GiftEventCollector?
 
     // MARK: Friends
 
@@ -43,7 +45,15 @@ struct FriendStore {
 
     // MARK: Records
 
-    func apply(modifications records: [CKRecord], deletions: [(CKRecord.ID, CKRecord.RecordType)]) {
+    func apply(modifications allRecords: [CKRecord], deletions allDeletions: [(CKRecord.ID, CKRecord.RecordType)]) {
+        // Only friends' wishlist zones; a gift circle's share must never become a "friend".
+        let records = allRecords.filter { ZoneKind($0.recordID.zoneID) == .wishlists }
+        let deletions = allDeletions.filter { ZoneKind($0.0.zoneID) == .wishlists }
+        // Friends followed before this batch; a brand-new friend's whole list isn't news.
+        let knownFriends = events == nil ? [] : Set(
+            ((try? context.fetch(FetchDescriptor<Friend>())) ?? []).map(\.ownerName))
+        var newGiftTitles: [String: [String]] = [:]
+
         // Shares and lists first so items in the same batch can link to them.
         for record in records {
             if let share = record as? CKShare {
@@ -55,7 +65,16 @@ struct FriendStore {
             upsertWishlist(from: record)
         }
         for record in records where record.recordType == CloudSchema.RecordType.item {
-            upsertItem(from: record)
+            let (item, isNew) = upsertItem(from: record)
+            // Only gifts added since the user started following this friend.
+            if isNew, let friend = item.friend, knownFriends.contains(friend.ownerName),
+               item.createdAt > friend.joinedAt, !item.isReceived {
+                newGiftTitles[friend.ownerName, default: []].append(item.title)
+            }
+        }
+        for (ownerName, titles) in newGiftTitles {
+            let name = friend(ownerName: ownerName)?.displayName ?? "A friend"
+            events?.add(.friendAddedGifts(ownerName: ownerName, friendName: name, titles: titles))
         }
         for (recordID, recordType) in deletions {
             let key = FriendKey.make(ownerName: recordID.zoneID.ownerName, recordName: recordID.recordName)
@@ -73,11 +92,13 @@ struct FriendStore {
         list.apply(record)
     }
 
-    private func upsertItem(from record: CKRecord) {
+    @discardableResult
+    private func upsertItem(from record: CKRecord) -> (FriendItem, isNew: Bool) {
         let owner = record.recordID.zoneID.ownerName
         let recordName = record.recordID.recordName
         let key = FriendKey.make(ownerName: owner, recordName: recordName)
-        let item = item(key: key) ?? {
+        let existing = item(key: key)
+        let item = existing ?? {
             let new = FriendItem(ownerName: owner, recordName: recordName)
             context.insert(new)
             new.friend = ensureFriend(ownerName: owner)
@@ -88,6 +109,7 @@ struct FriendStore {
         if let listName = fields.wishlistRecordName, item.wishlist?.recordName != listName {
             item.wishlist = wishlist(ownerName: owner, recordName: listName)
         }
+        return (item, existing == nil)
     }
 
     /// Finds or creates a list. A list created here because one of its items arrived

@@ -36,6 +36,10 @@ final class SyncManager: SyncChangeRecorder {
         didSet { UserDefaults.standard.set(lastSyncedAt, forKey: "lastSyncedAt") }
     }
     private(set) var lastError: String?
+    /// Called with circle members' changes (in circles this user organises) worth notifying about.
+    @ObservationIgnored var onEvents: (([GiftEvent]) -> Void)?
+    /// Lets circle events skip the user's own claims made on their other devices.
+    @ObservationIgnored var identity: CloudIdentity?
 
     @ObservationIgnored private let modelContext: ModelContext
     @ObservationIgnored private let stateURL: URL
@@ -193,6 +197,11 @@ final class SyncManager: SyncChangeRecorder {
 
     // MARK: - Local lookups
 
+    /// Circles organised by this user (who is never their recipient).
+    private var circles: CircleStore {
+        CircleStore(context: modelContext, myUserRecordName: identity?.userRecordName)
+    }
+
     private func wishlist(id: String) -> Wishlist? {
         try? modelContext.fetch(FetchDescriptor<Wishlist>(predicate: #Predicate { $0.id == id })).first
     }
@@ -297,6 +306,8 @@ extension SyncManager: CKSyncEngineDelegate {
         case .signOut, .switchAccounts:
             // Local data belongs to the previous account.
             deleteAllLocalData()
+            circles.removeAllCircles(ownedByMe: true)
+            save()
             try? FileManager.default.removeItem(at: stateURL)
             self.engine = nil
             startEngine()
@@ -333,6 +344,10 @@ extension SyncManager: CKSyncEngineDelegate {
     // MARK: Fetched changes
 
     private func handleFetchedDatabaseChanges(_ changes: CKSyncEngine.Event.FetchedDatabaseChanges, engine: CKSyncEngine) {
+        for deletion in changes.deletions where ZoneKind(deletion.zoneID) == .circle {
+            circles.removeCircle(zoneID: deletion.zoneID)
+            save()
+        }
         for deletion in changes.deletions where deletion.zoneID == CloudSchema.zoneID {
             switch deletion.reason {
             case .encryptedDataReset:
@@ -351,6 +366,13 @@ extension SyncManager: CKSyncEngineDelegate {
 
     private func applyFetchedRecordZoneChanges(_ changes: CKSyncEngine.Event.FetchedRecordZoneChanges) {
         let records = changes.modifications.map(\.record)
+        // Gift circles this user organises live in their own zones in this database.
+        let collector = GiftEventCollector()
+        var circleStore = circles
+        circleStore.events = collector
+        circleStore.apply(modifications: records,
+                          deletions: changes.deletions.map { ($0.recordID, $0.recordType) })
+        defer { if !collector.events.isEmpty { onEvents?(collector.events) } }
         // Lists first so items in the same batch can link to them.
         for record in records where record.recordType == CloudSchema.RecordType.wishlist {
             upsertWishlist(from: record)

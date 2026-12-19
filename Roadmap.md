@@ -8,9 +8,10 @@ Where the CloudKit rebuild stands and what comes next. For how the app is built 
 |---|---|---|
 | 0 | Remove Amplify, move to your own team and bundle IDs, iOS 17+, XcodeGen | Done |
 | 1 | Solo wishlist: local SwiftData store, iCloud sync with `CKSyncEngine`, add from link/photo, share extension | Done |
-| 2 | Invite friends to see your wishlists (zone-wide `CKShare`); Friends tab | Built and unit tested, **not yet tested between two real iCloud accounts** |
-| 3 | Gift circles: claim gifts and split costs, hidden from the recipient | Next |
-| 4 | Notifications, occasions and polish | Planned |
+| 2 | Invite friends to see your wishlists (zone-wide `CKShare`); Friends tab | Done (assumed working; confirm with the two-device checklist below) |
+| 3 | Gift circles: claim gifts and split costs, hidden from the recipient | Built and unit tested, **not yet tested with real iCloud accounts** |
+| 4 | Notifications, occasions, search and polish | Built and unit tested, **notifications not yet tested on real devices** |
+| 4b | Widget, Shortcut, private lists, iPad | Later |
 | 5 | Release: TestFlight and App Store | Planned |
 
 ## Before phase 3: confirm phase 2 works
@@ -32,90 +33,111 @@ Claims in phase 3 point at items in a friend's shared zone, so sharing has to wo
 
 **Goal:** friends of a recipient work out who's buying what, and split expensive gifts, without the recipient ever seeing it. This was the feature the original app never finished.
 
-### Core rule: the recipient can never read coordination data
+**State:** built, with 16 new unit tests, and checked in the simulator with sample data. **Not yet tested with real iCloud accounts** (see the checklist below).
 
-Anyone in a CloudKit share can read everything in it, and the owner of a zone can always read it. So claims can't live in the recipient's zone next to their wishlist. They live in a separate **circle zone** that one gifter owns and shares only with the other gifters.
+### How it works
+
+Anyone in a CloudKit share can read everything in it, and a zone's owner can always read it. So claims can't live in the recipient's zone next to their wishlist. Each circle is its own zone, owned by the organiser and shared only with the other gifters:
 
 ```
 Alice's private DB              Bob's private DB (Bob organises)
-└─ Wishlists zone ──share──►    └─ Circle-<id> zone ──share──► Carol, Dan
-   (Bob, Carol, Dan read)          ├─ Circle   (recipient = Alice's zone owner, occasion, date)
-                                   ├─ Claim    (one per claimed item)
-                                   └─ Contribution (one per person per split item)
+└─ Wishlists zone ──share──►    └─ Circle-<uuid> zone ──share (invite-only, read-write)──► Carol, Dan
+   (Bob, Carol, Dan read)          ├─ GiftCircle        "circle"
+                                   ├─ GiftClaim         "claim-<item>"          one per gift
+                                   └─ GiftContribution  "contrib-<item>-<user>" one per person per split
 ```
 
-Alice is never invited to the circle, so there's nothing for her app to fetch, even by accident.
+- **Claim or split:** a gift is either claimed by one person ("I'll Get This") or split. In a split, whoever starts it buys the gift and the others pledge amounts. Contributors or the buyer can tick off who has paid. No money moves inside the app.
+- **Claim races:** because there's exactly one claim record per gift, if two people claim at the same moment the second save is rejected by iCloud. That person sees "Carol has already claimed this", with Carol's claim shown.
+- **Writes go straight to iCloud** (`CircleService`), not through the offline queue, so a claim is only shown once the server has accepted it. Circle actions therefore need a connection. The two sync engines still fetch everyone else's changes: the private database for circles you organise, the shared database for circles you've joined. Both route records by zone name (`ZoneKind`).
+- **Snapshots:** a claim keeps a copy of the gift's title and price, so it still reads sensibly if the recipient deletes the gift, or if a member doesn't follow the recipient's wishlist.
+- **Code:** `Gifted/Sync/CircleRecords.swift` (schema), `CircleStore.swift` (applies fetched records), `CircleService.swift` (actions), `CloudIdentity.swift` (who "you" are); screens are in `Gifted/Views/Circles/`.
 
-### Data model (draft)
+### How the recipient is kept out
 
-| Record | Key fields | Record name |
-|---|---|---|
-| `Circle` | recipient owner name, recipient display name, occasion title, occasion date, optional budget | `circle` (one per zone) |
-| `Claim` | item key (recipient owner + item record name), claimer, status (`reserved` / `bought`), created at | `claim-<item record name>` |
-| `Contribution` | item key, contributor, amount, currency, paid (bool) | `contrib-<item>-<contributor>` |
+1. Circle shares are invite-only (no "anyone with the link"), so a forwarded invite can't let anyone else in.
+2. The share's title is a generic "A Gifted surprise circle". The recipient's name only appears in the invite message the organiser sends to the people they choose.
+3. If the recipient joins anyway, for example because someone invited them by mistake, their app sees it's a circle about them. It deletes the circle locally, leaves the share, and shows "Someone's planning a surprise for you, so Gifted left that circle without showing you anything." This happens when the circle arrives, and again at launch in case the user's identity wasn't known yet.
+4. As a last safety net, the UI never shows a circle whose recipient is the current user.
 
-Fixed record names do the conflict handling:
-- **One claim per item:** if two people claim the same item at the same moment, the second save fails with `serverRecordChanged`, and that app shows "Carol already claimed this".
-- **One contribution per person per item:** each person only ever writes their own record, so contributors never conflict with each other.
+### Decisions made (open to change)
 
-### Sync
+| Question | Decision |
+|---|---|
+| Several circles for one recipient | Allowed. Starting a circle suggests asking for an invite to an existing one instead. Gift badges show the first claim found across your circles. |
+| Finding other gifters | The organiser invites people with the standard sharing screen (Messages, Mail). |
+| Gift deleted by the recipient | The claim stays and is labelled "No longer on their list". |
+| Over-pledging | Warns, doesn't block. |
+| Releasing | The claimer can release a claim; the buyer can cancel a split, which removes all its pledges; contributors can withdraw their own pledge. A split with no pledges left is removed. |
+| Leaving | Members can leave. If the organiser deletes the circle, it's deleted for everyone. |
+| After the occasion | Nothing automatic yet; archiving is in phase 4. |
 
-- Circles you **organise** live in your private database. That needs either a second zone type in the private `CKSyncEngine`, or a separate engine filtered to `Circle-*` zones.
-- Circles you've **joined** arrive through the shared database alongside friends' wishlists. `FriendsSync` needs to tell them apart by zone name (`Wishlists` = a friend's lists, `Circle-*` = a circle). The shared-database engine also has to start **sending** changes, because members write their own claims and contributions into the organiser's zone. It's read-only today.
-- Unlike wishlists, circle members need write access, so circle shares use read-write permission.
-- Local models: `Circle`, `Claim`, `Contribution`, keyed by `<zone owner>/<record name>` as the friend models are.
+### Before phase 4: test circles with three people
 
-### UI
+Use three iPhones (or iPhones plus simulators) signed into different iCloud accounts, all on Debug builds (Development environment): **A** is the recipient, **B** organises, **C** joins.
 
-- On a friend's gift: **Claim**, **Split with others**, or **Join split**, plus the current status (e.g. "Bob is getting this" or "$80 of $129.95 pledged").
-- Status badges on friend gift cards: claimed, or split progress.
-- **Start a circle** from a friend's profile: pick the occasion, then invite other gifters with the usual sharing screen.
-- Circle screen: members, the occasion countdown, claimed and split items, who owes what, and "Mark as paid" toggles.
-- No payments inside the app; it only records who has paid whom.
-
-### Open questions
-
-- **Several circles for one recipient.** Two groups could each start a circle for Alice's birthday and not see each other's claims. Options: accept it and show "anyone else could be buying this too" guidance; prompt to "join an existing circle" when someone shares one; or keep one circle per recipient per occasion by convention.
-- **Finding other gifters.** Nobody can see a recipient's whole friend list, so the organiser has to know who to invite. Is an invite link the organiser posts in a group chat enough?
-- **Spoilers through the wishlist.** If the recipient deletes an item someone has already bought, the claim is left pointing at nothing. Show it as "no longer on their list" instead of deleting it. Should a "bought" status also nudge the recipient's app in some way? Probably not, for privacy.
-- **Over-funding.** Contributions could add up to more than the price. Warn about it, but don't block it.
-- **After the occasion.** Archive the circle after its date? Who can delete it?
-
-### Tests
-
-- A circle store (like `FriendStore`) covering claim and contribution upserts, item keys across owners, and orphaned claims.
-- Two people claiming the same item: the second gets a "claimed by" message instead of an error.
-- The recipient's app never ends up with circle data, even if they're also a member of another circle.
+- [ ] B and C both follow A's wishlists (phase 2).
+- [ ] B: A's profile → Start a Gift Circle → Create & Invite Gifters → invite C. C opens the link and sees the circle under Friends → Gift Circles.
+- [ ] B claims gift 1; C sees "B is getting this" and a "Claimed" badge on the card.
+- [ ] B and C both tap "I'll Get This" on gift 2 at the same moment; one wins and the other sees "… has already claimed this".
+- [ ] C starts a split on gift 3; B chips in; both see the progress bar; ticking "paid" shows for both.
+- [ ] **Privacy:** A's app shows nothing anywhere: no circle, no badges.
+- [ ] **Privacy:** B adds A to the circle on purpose. A opens the invite: A's app leaves it, shows the surprise notice, and never displays the circle. B sees that A isn't a member.
+- [ ] A deletes gift 1 from their list; the circle shows it as "No longer on their list".
+- [ ] C leaves; B deletes the circle; it disappears for everyone.
+- [ ] Before TestFlight: deploy the new record types (`GiftCircle`, `GiftClaim`, `GiftContribution`) to Production (see Phase 5).
 
 ## Phase 4: Notifications, occasions and polish
 
-**Notifications.** `CKSyncEngine` already wakes the app with silent pushes; turn interesting changes into local notifications:
-- A friend added gifts to their list.
-- Someone joined your circle, claimed something, or a split is fully pledged.
-- An occasion is coming up: "Alice's birthday is in 2 weeks; nothing's claimed yet".
-- Never notify a recipient about anything to do with their own gifts.
+**State:** built, with 17 new unit tests, and checked in the simulator (light, dark and accessibility text sizes). Notifications **haven't been tested on real devices**, where the hard part is the silent iCloud push that wakes the app.
 
-**Occasions.** Add an optional date (birthday, Christmas) to each wishlist, show a countdown, and remind gifters before it.
+### What's in it
 
-**Wishlist features**
-- Private lists that aren't shared. With zone-wide sharing this means moving them to a separate, unshared zone.
-- "Most wanted" priority, quantity, and structured size/colour.
-- Mark as received, and archive after the occasion.
-- Refresh the price and photo from the item's link.
+- **Occasions:** each list can have a date (tap the list name → Occasion Date…), which repeats yearly by default. It shows as a countdown on your list, on friends' profiles and in the Friends tab. Starting a gift circle pre-fills the friend's next occasion.
+- **Gift details:** "Most wanted" (a star; friends see these first), quantity, and "Mark as Received". Received gifts sink to the bottom, and friends see "Received" with no claim buttons.
+- **Refresh from Link:** in a gift's More menu. It updates the price and photo from the shop page, keeps your own name for the gift, and says what changed.
+- **Notifications,** each with its own switch in Settings:
+  - **Friends' new gifts:** one notification per friend, updated as they add more. Only gifts added after you started following them, so following someone doesn't flood you.
+  - **Gift circle activity:** someone claims a gift or starts a split, a split is fully pledged, or someone joins. Only for circles you were already in, never your own actions, and never anything from a circle about you.
+  - **Occasion reminders:** two weeks and two days before a friend's occasion, at 9am. If you're in a circle for it, the reminder says how much is claimed instead.
+  - **Permission** is asked at a useful moment (after following a friend or creating a circle), not on first launch. Tapping a notification opens the Friends tab.
+  - **How it works:** `FriendStore` and `CircleStore` report events while applying fetched changes (`Gifted/Notifications/GiftEvents.swift`), and `Notifier` turns them into local notifications. iCloud's silent pushes wake the app to fetch them.
+- **Search tab:** searches your gifts and every friend's by title or notes. With nothing typed, it shows friends' most-wanted and recently added gifts.
+- **Onboarding:** three pages on first launch.
+- **Past circles:** circles whose date has passed move into a collapsed "Past circles" group.
+- **Polish:**
+  - The gradient title is lifted in dark mode so it's readable on black.
+  - Gift grids switch to one column and longer titles at accessibility text sizes.
+  - Countdowns use one wording everywhere.
+  - Low-contrast labels are fixed.
 
-**Explore and search.** Bring back the original Explore tab: search across your own and friends' gifts.
+### Before phase 5: test notifications on real devices
 
-**System integration**
-- A home screen widget for the next occasion or recently added gifts.
-- An App Intent / Shortcut: "Add to Gifted".
-- iPad support: the app is iPhone-only for 1.0. Adding iPad means a layout pass and 13" iPad screenshots.
-- Dynamic Type, VoiceOver and dark-mode audit.
+Two phones on Debug builds, signed into different iCloud accounts. A follows B; both allow notifications.
 
-**Onboarding.** A first-run screen that explains the share extension and inviting friends.
+- [ ] B adds a gift; A gets "B added a gift" within a minute or so, with A's app closed.
+- [ ] A follows a new friend C who already has gifts; A gets **no** notification for C's existing gifts.
+- [ ] In a circle, B claims a gift; A is notified. A's own claims don't notify A.
+- [ ] A split reaching its price notifies the circle.
+- [ ] B gives a list a date 15 days away; A sees the countdown, and a reminder is scheduled for tomorrow at 9am (check in Settings → Notifications, or wait).
+- [ ] **Privacy:** the recipient of a circle gets no circle notifications, ever.
+
+Silent pushes are best-effort: iOS can delay them (Low Power Mode, a force-quit app), so some notifications may arrive late. That's expected.
+
+## Phase 4b: Later
+
+Deferred because each needs more than an in-app change:
+
+- **Home screen widget** (next occasion, recently added gifts): needs a WidgetKit extension target sharing the app group store.
+- **"Add to Gifted" Shortcut / App Intent:** an intent that writes to the share-extension inbox, plus signing for the intents.
+- **Private lists:** with zone-wide sharing, a private list must live in a second, unshared zone, and moving a list means moving all its records. That needs a careful migration and its own tests.
+- **iPad:** layout pass plus 13" screenshots (1.0 is iPhone-only by choice).
+- **Price-drop alerts:** would need periodic background refreshes of every link, so it isn't worth it until there's demand.
+- **Archiving lists** after their occasion (received gifts already sink to the bottom).
 
 ## Phase 5: Release
 
-- [ ] Deploy the CloudKit schema to Production in the CloudKit Console (record types plus any indexes). TestFlight and App Store builds use Production, and two people can only share if both builds use the same environment.
+- [ ] Deploy the CloudKit schema to Production in the CloudKit Console. Record types: `Wishlist`, `WishItem`, `GiftCircle`, `GiftClaim`, `GiftContribution`. Phase 4 added fields: `Wishlist.occasionDate`, `Wishlist.occasionRepeatsYearly`, `WishItem.isMostWanted`, `WishItem.quantity`, `WishItem.isReceived`. A type or field appears in Development only after a Debug build has saved it, so first create a list with an occasion date, a most-wanted gift with a photo and a quantity, mark one received, and make a circle, a claim and a split. TestFlight and App Store builds use Production, and two people can only share if both builds use the same environment.
 - [x] App icon meets App Store rules (1024×1024, no transparency). Consider refreshing the design.
 - [x] Privacy manifest (`Gifted/PrivacyInfo.xcprivacy`) declaring UserDefaults use.
 - [x] `ITSAppUsesNonExemptEncryption = NO`, so there are no export compliance questions on upload.
@@ -133,4 +155,9 @@ Fixed record names do the conflict handling:
 - **`SyncManager` event handling has no tests:** move its apply and conflict logic into a testable store, as `FriendStore` does.
 - **Share extension items wait for the app:** they're only imported and uploaded when Gifted next opens. A background task could pick them up sooner.
 - **Sample friend side effect:** in Debug builds, removing the `-seedSampleData` friend queues a zone deletion for a share that doesn't exist. It's harmless, but noisy in the logs.
+- **Circle members can change any record in the circle:** CloudKit read-write shares don't restrict edits per record, so the app only *chooses* to limit, say, marking bought to the claimer. That's fine between friends, but don't rely on it as security.
+- **Circle actions need a connection:** they're saved straight to iCloud so claims are confirmed. Offline taps show an error rather than queueing.
+- **Member names depend on iCloud:** the circle lists members using the names iCloud shares with participants. If it shares none, the list says members appear once they've joined.
+- **Notifications depend on silent pushes:** iOS decides when to deliver them, so friend and circle notifications can be late. Occasion reminders are scheduled locally and are on time.
+- **Share extension can't set "most wanted" or quantity:** edit the gift in the app afterwards.
 - **No UI tests:** add a small XCUITest smoke suite (add gift, edit, share extension import).

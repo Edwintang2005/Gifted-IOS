@@ -49,6 +49,7 @@ struct WishlistScreen: View {
     @State private var listPrompt: ListPrompt?
     @State private var listNameDraft = ""
     @State private var confirmingDelete = false
+    @State private var editingOccasion = false
 
     private enum ListPrompt: Identifiable {
         case create, rename
@@ -88,6 +89,9 @@ struct WishlistScreen: View {
         .sheet(isPresented: $showingShareSheet) {
             ShareWishlistsSheet()
         }
+        .sheet(isPresented: $editingOccasion) {
+            if let list = selectedList { OccasionSheet(list: list) }
+        }
         .alert(listPrompt == .rename ? "Rename Wishlist" : "New Wishlist", isPresented: isPromptPresented) {
             TextField("Name", text: $listNameDraft)
             Button("Cancel", role: .cancel) {}
@@ -120,6 +124,7 @@ struct WishlistScreen: View {
             Divider()
             Button("New Wishlist…", systemImage: "plus") { showPrompt(.create) }
             Button("Rename…", systemImage: "pencil") { showPrompt(.rename) }
+            Button("Occasion Date…", systemImage: "calendar") { editingOccasion = true }
             Button("Delete…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                 .disabled(lists.count < 2)
         } label: {
@@ -184,14 +189,21 @@ private struct WishlistContent<Header: View>: View {
     let header: Header
     let onAdd: () -> Void
 
-    private let columns = [GridItem(.adaptive(minimum: 160), spacing: 16)]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var columns: [GridItem] { GiftGrid.columns(for: dynamicTypeSize) }
 
     var body: some View {
-        let items = sort.sorted(list.items)
+        let items = sort.sorted(list.items).receivedLast()
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
                     header
+                    if let occasion = list.nextOccasion {
+                        Label("\(occasion.formatted(.dateTime.day().month(.wide))) \u{00B7} \(Occasion.countdown(to: occasion))",
+                              systemImage: "calendar")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.brandAccent)
+                    }
                     if !items.isEmpty {
                         Text(summary(for: items))
                             .font(.subheadline)

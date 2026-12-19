@@ -14,6 +14,9 @@ final class Wishlist {
     @Attribute(.unique) var id: String
     var name: String
     var createdAt: Date
+    /// The occasion this list is for, e.g. a birthday. See `Occasion` for how it repeats.
+    var occasionDate: Date?
+    var occasionRepeatsYearly: Bool = true
 
     @Relationship(deleteRule: .cascade, inverse: \WishItem.wishlist)
     var items: [WishItem] = []
@@ -41,6 +44,10 @@ final class WishItem {
     var notes: String
     @Attribute(.externalStorage) var imageData: Data?
     var createdAt: Date
+    var isMostWanted: Bool = false
+    var quantity: Int = 1
+    /// Already received, e.g. bought by someone outside Gifted. Friends see it so they don't buy it again.
+    var isReceived: Bool = false
     var wishlist: Wishlist?
 
     // MARK: Sync bookkeeping
@@ -75,6 +82,7 @@ nonisolated enum GiftedSchema {
     static let models: [any PersistentModel.Type] = [
         Wishlist.self, WishItem.self,
         Friend.self, FriendWishlist.self, FriendItem.self,
+        GiftCircle.self, CircleClaim.self, CircleContribution.self,
     ]
 
     /// The on-disk store in the app group container, readable by the share extension.

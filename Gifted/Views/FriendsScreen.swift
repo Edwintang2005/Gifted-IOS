@@ -11,7 +11,9 @@ import SwiftUI
 
 struct FriendsScreen: View {
     @Environment(FriendsSync.self) private var friendsSync
+    @Environment(CloudIdentity.self) private var identity
     @Query(sort: \Friend.displayName) private var friends: [Friend]
+    @Query(sort: \GiftCircle.createdAt) private var allCircles: [GiftCircle]
 
     @State private var showingShareSheet = false
     @State private var friendToRemove: Friend?
@@ -37,9 +39,36 @@ struct FriendsScreen: View {
                     Text(error).foregroundStyle(.red)
                 }
             }
+            if let notice = friendsSync.notice {
+                Section {
+                    Label(notice, systemImage: "eye.slash")
+                    Button("OK") { friendsSync.clearNotice() }
+                }
+            }
+
+            if !upcomingCircles.isEmpty {
+                Section("Gift Circles") {
+                    ForEach(upcomingCircles) { circle in
+                        NavigationLink(value: circle) {
+                            CircleRow(circle: circle)
+                        }
+                    }
+                }
+            }
+            if !pastCircles.isEmpty {
+                Section {
+                    DisclosureGroup("Past circles (\(pastCircles.count))") {
+                        ForEach(pastCircles) { circle in
+                            NavigationLink(value: circle) {
+                                CircleRow(circle: circle)
+                            }
+                        }
+                    }
+                }
+            }
 
             if !friends.isEmpty {
-                Section {
+                Section(circles.isEmpty ? "" : "Friends") {
                     ForEach(friends) { friend in
                         NavigationLink(value: friend) {
                             FriendRow(friend: friend)
@@ -52,7 +81,7 @@ struct FriendsScreen: View {
             }
         }
         .overlay {
-            if friends.isEmpty && !friendsSync.isJoining {
+            if friends.isEmpty && circles.isEmpty && !friendsSync.isJoining {
                 emptyState
             }
         }
@@ -64,8 +93,15 @@ struct FriendsScreen: View {
                 Button("Invite Friends", systemImage: "person.badge.plus") { showingShareSheet = true }
             }
         }
+        // Registered here, at the root of the tab's stack, so every screen in it can link to these.
         .navigationDestination(for: Friend.self) { friend in
             FriendProfileView(friend: friend)
+        }
+        .navigationDestination(for: FriendItem.self) { item in
+            FriendItemDetailView(item: item)
+        }
+        .navigationDestination(for: GiftCircle.self) { circle in
+            CircleView(circle: circle)
         }
         .sheet(isPresented: $showingShareSheet) {
             ShareWishlistsSheet()
@@ -95,6 +131,51 @@ struct FriendsScreen: View {
     }
 }
 
+extension FriendsScreen {
+    private var circles: [GiftCircle] {
+        allCircles.visible(to: identity.userRecordName)
+            .sorted { ($0.occasionDate ?? .distantFuture) < ($1.occasionDate ?? .distantFuture) }
+    }
+
+    /// Circles whose occasion was more than a day ago are tucked away.
+    private func isPast(_ circle: GiftCircle) -> Bool {
+        guard let date = circle.occasionDate else { return false }
+        return Occasion.daysUntil(date) < -1
+    }
+
+    private var upcomingCircles: [GiftCircle] { circles.filter { !isPast($0) } }
+    private var pastCircles: [GiftCircle] { circles.filter(isPast).reversed() }
+}
+
+private struct CircleRow: View {
+    let circle: GiftCircle
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "gift.fill")
+                .font(.title3)
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background(Circle().fill(.brandGradient))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(circle.recipientName)\u{2019}s \(circle.occasion)")
+                    .font(.headline)
+                    .foregroundStyle(Color.brandInk)
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var subtitle: String {
+        let claimed = "\(circle.claims.count) claimed"
+        guard let date = circle.occasionDate else { return claimed }
+        return "\(Occasion.countdown(to: date)) \u{00B7} \(claimed)"
+    }
+}
+
 private struct FriendRow: View {
     let friend: Friend
 
@@ -114,6 +195,13 @@ private struct FriendRow: View {
     }
 
     private var summary: String {
+        // The next occasion is the most useful thing to know about a friend.
+        let next = friend.wishlists
+            .compactMap { list in list.nextOccasion.map { (list.name, $0) } }
+            .min { $0.1 < $1.1 }
+        if let (name, date) = next {
+            return "\(name) \(Occasion.countdown(to: date))"
+        }
         let lists = friend.wishlists.count
         let gifts = friend.items.count
         return "\(lists) \(lists == 1 ? "list" : "lists") · \(gifts) \(gifts == 1 ? "gift" : "gifts")"

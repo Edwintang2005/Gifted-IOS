@@ -19,6 +19,8 @@ struct ItemDraft: Equatable {
     var link: URL?
     var notes = ""
     var imageData: Data?
+    var isMostWanted = false
+    var quantity = 1
 
     var isValid: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
@@ -26,7 +28,8 @@ struct ItemDraft: Equatable {
 extension ItemDraft {
     init(_ item: WishItem) {
         self.init(title: item.title, price: item.price, currencyCode: item.currencyCode,
-                  link: item.link, notes: item.notes, imageData: item.imageData)
+                  link: item.link, notes: item.notes, imageData: item.imageData,
+                  isMostWanted: item.isMostWanted, quantity: item.quantity)
     }
 }
 
@@ -76,6 +79,14 @@ final class Library {
         commit(saved: [list.id])
     }
 
+    /// Sets or clears the date a list is for. Friends see the countdown.
+    func setOccasion(of list: Wishlist, date: Date?, repeatsYearly: Bool) {
+        list.occasionDate = date
+        list.occasionRepeatsYearly = repeatsYearly
+        list.needsUpload = true
+        commit(saved: [list.id])
+    }
+
     func delete(_ list: Wishlist) {
         let ids = [list.id] + list.items.map(\.id)
         context.delete(list) // Cascades to its items.
@@ -96,6 +107,8 @@ final class Library {
             imageData: draft.imageData,
             createdAt: createdAt
         )
+        item.isMostWanted = draft.isMostWanted
+        item.quantity = max(1, draft.quantity)
         context.insert(item)
         item.wishlist = list
         commit(saved: [item.id])
@@ -108,10 +121,20 @@ final class Library {
         item.currencyCode = draft.currencyCode
         item.link = draft.link
         item.notes = draft.notes
+        item.isMostWanted = draft.isMostWanted
+        item.quantity = max(1, draft.quantity)
         if item.imageData != draft.imageData {
             item.imageData = draft.imageData
             item.imageNeedsUpload = true
         }
+        item.needsUpload = true
+        commit(saved: [item.id])
+    }
+
+    /// Marks a gift as received so friends don't buy it too. It stays on the list.
+    func setReceived(_ item: WishItem, _ received: Bool) {
+        guard item.isReceived != received else { return }
+        item.isReceived = received
         item.needsUpload = true
         commit(saved: [item.id])
     }

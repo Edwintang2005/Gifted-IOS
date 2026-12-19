@@ -28,6 +28,11 @@ nonisolated enum CloudSchema {
         static let notes = "notes"
         static let image = "image"
         static let wishlist = "wishlist"
+        static let occasionDate = "occasionDate"
+        static let occasionRepeatsYearly = "occasionRepeatsYearly"
+        static let isMostWanted = "isMostWanted"
+        static let quantity = "quantity"
+        static let isReceived = "isReceived"
     }
 
     static func recordID(for id: String) -> CKRecord.ID {
@@ -71,12 +76,17 @@ extension Wishlist {
         let record = baseRecord(type: CloudSchema.RecordType.wishlist, id: id, systemFields: cloudSystemFields)
         record[CloudSchema.Field.name] = name
         record[CloudSchema.Field.createdAt] = createdAt
+        record[CloudSchema.Field.occasionDate] = occasionDate
+        record[CloudSchema.Field.occasionRepeatsYearly] = occasionRepeatsYearly
         return record
     }
 
     func apply(_ record: CKRecord) {
-        name = record[CloudSchema.Field.name] as? String ?? name
-        createdAt = record[CloudSchema.Field.createdAt] as? Date ?? createdAt
+        let fields = WishlistRecordFields(record)
+        name = fields.name ?? name
+        createdAt = fields.createdAt ?? createdAt
+        occasionDate = fields.occasionDate
+        occasionRepeatsYearly = fields.occasionRepeatsYearly
     }
 }
 
@@ -94,6 +104,9 @@ extension WishItem {
         record[CloudSchema.Field.link] = link?.absoluteString
         record[CloudSchema.Field.notes] = notes
         record[CloudSchema.Field.createdAt] = createdAt
+        record[CloudSchema.Field.isMostWanted] = isMostWanted
+        record[CloudSchema.Field.quantity] = quantity
+        record[CloudSchema.Field.isReceived] = isReceived
         record[CloudSchema.Field.wishlist] = wishlist.map {
             CKRecord.Reference(recordID: CloudSchema.recordID(for: $0.id), action: .none)
         }
@@ -119,6 +132,9 @@ extension WishItem {
         link = fields.link
         notes = fields.notes
         createdAt = fields.createdAt ?? createdAt
+        isMostWanted = fields.isMostWanted
+        quantity = fields.quantity
+        isReceived = fields.isReceived
         imageData = fields.imageData
         imageNeedsUpload = false
     }
@@ -139,6 +155,10 @@ nonisolated struct ItemRecordFields {
     var createdAt: Date?
     var imageData: Data?
     var wishlistRecordName: String?
+    // Added after 1.0's first records; missing on older ones, hence the defaults.
+    var isMostWanted = false
+    var quantity = 1
+    var isReceived = false
 
     init(_ record: CKRecord) {
         title = record[CloudSchema.Field.title] as? String
@@ -153,6 +173,24 @@ nonisolated struct ItemRecordFields {
         let asset = record[CloudSchema.Field.image] as? CKAsset
         imageData = asset?.fileURL.flatMap { try? Data(contentsOf: $0) }
         wishlistRecordName = (record[CloudSchema.Field.wishlist] as? CKRecord.Reference)?.recordID.recordName
+        isMostWanted = record[CloudSchema.Field.isMostWanted] as? Bool ?? false
+        quantity = max(1, record[CloudSchema.Field.quantity] as? Int ?? 1)
+        isReceived = record[CloudSchema.Field.isReceived] as? Bool ?? false
+    }
+}
+
+/// The values of a Wishlist record, shared by the user's own lists and friends' copies.
+nonisolated struct WishlistRecordFields {
+    var name: String?
+    var createdAt: Date?
+    var occasionDate: Date?
+    var occasionRepeatsYearly: Bool
+
+    init(_ record: CKRecord) {
+        name = record[CloudSchema.Field.name] as? String
+        createdAt = record[CloudSchema.Field.createdAt] as? Date
+        occasionDate = record[CloudSchema.Field.occasionDate] as? Date
+        occasionRepeatsYearly = record[CloudSchema.Field.occasionRepeatsYearly] as? Bool ?? true
     }
 }
 
@@ -160,8 +198,11 @@ nonisolated struct ItemRecordFields {
 
 extension FriendWishlist {
     func apply(_ record: CKRecord) {
-        name = record[CloudSchema.Field.name] as? String ?? name
-        createdAt = record[CloudSchema.Field.createdAt] as? Date ?? createdAt
+        let fields = WishlistRecordFields(record)
+        name = fields.name ?? name
+        createdAt = fields.createdAt ?? createdAt
+        occasionDate = fields.occasionDate
+        occasionRepeatsYearly = fields.occasionRepeatsYearly
     }
 }
 
@@ -173,6 +214,9 @@ extension FriendItem {
         link = fields.link
         notes = fields.notes
         createdAt = fields.createdAt ?? createdAt
+        isMostWanted = fields.isMostWanted
+        quantity = fields.quantity
+        isReceived = fields.isReceived
         imageData = fields.imageData
     }
 }

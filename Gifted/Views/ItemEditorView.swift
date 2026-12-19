@@ -157,6 +157,12 @@ struct ItemEditorView: View {
             }
             TextField("Notes — size, colour, anything that helps", text: $draft.notes, axis: .vertical)
                 .lineLimit(2...6)
+            Toggle(isOn: $draft.isMostWanted) {
+                Label("Most wanted", systemImage: "star.fill")
+            }
+            Stepper(value: $draft.quantity, in: 1...99) {
+                Text(draft.quantity == 1 ? "Quantity: 1" : "Quantity: \(draft.quantity)")
+            }
         }
     }
 

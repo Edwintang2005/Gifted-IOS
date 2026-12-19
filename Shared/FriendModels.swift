@@ -37,6 +37,8 @@ final class FriendWishlist {
     var recordName: String
     var name: String
     var createdAt: Date
+    var occasionDate: Date?
+    var occasionRepeatsYearly: Bool = true
     var friend: Friend?
 
     @Relationship(deleteRule: .cascade, inverse: \FriendItem.wishlist)
@@ -61,6 +63,9 @@ final class FriendItem {
     var notes: String
     @Attribute(.externalStorage) var imageData: Data?
     var createdAt: Date
+    var isMostWanted: Bool = false
+    var quantity: Int = 1
+    var isReceived: Bool = false
     var friend: Friend?
     var wishlist: FriendWishlist?
 
@@ -90,6 +95,9 @@ nonisolated protocol GiftPresentable {
     var link: URL? { get }
     var notes: String { get }
     var imageData: Data? { get }
+    var isMostWanted: Bool { get }
+    var quantity: Int { get }
+    var isReceived: Bool { get }
 }
 
 extension GiftPresentable {
@@ -100,3 +108,52 @@ extension GiftPresentable {
 
 extension WishItem: GiftPresentable {}
 extension FriendItem: GiftPresentable {}
+
+// MARK: - Occasions
+
+/// A list's occasion date. Birthdays and Christmas come round every year, so by default
+/// only the day and month matter and the countdown is always to the next one.
+nonisolated enum Occasion {
+    static func nextDate(from date: Date, repeatsYearly: Bool, now: Date = .now,
+                         calendar: Calendar = .current) -> Date? {
+        let today = calendar.startOfDay(for: now)
+        guard repeatsYearly else {
+            let day = calendar.startOfDay(for: date)
+            return day >= today ? day : nil
+        }
+        let parts = calendar.dateComponents([.month, .day], from: date)
+        // Search from just before today so an occasion that's today counts as today.
+        return calendar.nextDate(after: today.addingTimeInterval(-1), matching: parts,
+                                 matchingPolicy: .nextTimePreservingSmallerComponents)
+    }
+
+    static func daysUntil(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> Int {
+        calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
+                                to: calendar.startOfDay(for: date)).day ?? 0
+    }
+
+    /// "today", "tomorrow", "in 5 days", "in 3 weeks", "in 4 months".
+    static func countdown(to date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        let days = daysUntil(date, now: now, calendar: calendar)
+        switch days {
+        case ..<0: return "passed"
+        case 0: return "today"
+        case 1: return "tomorrow"
+        case 2..<14: return "in \(days) days"
+        case 14..<60: return "in \(days / 7) weeks"
+        default: return "in \(days / 30) months"
+        }
+    }
+}
+
+extension Wishlist {
+    var nextOccasion: Date? {
+        occasionDate.flatMap { Occasion.nextDate(from: $0, repeatsYearly: occasionRepeatsYearly) }
+    }
+}
+
+extension FriendWishlist {
+    var nextOccasion: Date? {
+        occasionDate.flatMap { Occasion.nextDate(from: $0, repeatsYearly: occasionRepeatsYearly) }
+    }
+}
