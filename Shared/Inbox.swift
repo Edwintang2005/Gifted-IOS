@@ -9,6 +9,11 @@
 
 import Foundation
 
+extension Notification.Name {
+    /// Posted in the app's process when something was added to the inbox.
+    nonisolated static let giftedInboxChanged = Notification.Name("GiftedInboxChanged")
+}
+
 nonisolated struct InboxEntry: Codable, Equatable {
     var id: String = UUID().uuidString
     var wishlistID: String?

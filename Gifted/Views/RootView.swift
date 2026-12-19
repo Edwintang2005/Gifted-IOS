@@ -13,6 +13,7 @@ struct RootView: View {
 
     @Environment(FriendsSync.self) private var friends
     @Environment(Notifier.self) private var notifier
+    @Environment(Library.self) private var library
     @Environment(CloudIdentity.self) private var identity
     @Environment(\.modelContext) private var modelContext
     @AppStorage("hasSeenOnboarding") private var hasSeenOnboarding = false
@@ -53,6 +54,14 @@ struct RootView: View {
             if status == .authorized {
                 Task { await notifier.rescheduleOccasionReminders(context: modelContext, me: identity.userRecordName) }
             }
+        }
+        // A gift added by the "Add to Gifted" Shortcut while the app is open.
+        .onReceive(NotificationCenter.default.publisher(for: .giftedInboxChanged)) { _ in
+            library.importInbox()
+        }
+        // The widget links here.
+        .onOpenURL { url in
+            if url.scheme == "gifted", url.host() == "friends" { tab = .friends }
         }
         // Every notification is about friends or circles.
         .onChange(of: notifier.wantsFriendsTab) { _, wants in

@@ -50,6 +50,7 @@ struct WishlistScreen: View {
     @State private var listNameDraft = ""
     @State private var confirmingDelete = false
     @State private var editingOccasion = false
+    @State private var confirmingPrivate = false
 
     private enum ListPrompt: Identifiable {
         case create, rename
@@ -57,8 +58,11 @@ struct WishlistScreen: View {
     }
 
     private var selectedList: Wishlist? {
-        lists.first { $0.id == selectedID } ?? lists.first
+        lists.first { $0.id == selectedID } ?? activeLists.first ?? lists.first
     }
+
+    private var activeLists: [Wishlist] { lists.filter { !$0.isArchived } }
+    private var archivedLists: [Wishlist] { lists.filter(\.isArchived) }
 
     var body: some View {
         Group {
@@ -98,6 +102,17 @@ struct WishlistScreen: View {
             Button(listPrompt == .rename ? "Save" : "Create", action: submitListPrompt)
         }
         .confirmationDialog(
+            "Make \u{201C}\(selectedList?.name ?? "")\u{201D} private?",
+            isPresented: $confirmingPrivate,
+            titleVisibility: .visible
+        ) {
+            Button("Make Private") {
+                if let list = selectedList { library.setPrivate(list, true) }
+            }
+        } message: {
+            Text("Friends will no longer see this list or its gifts. Anything already claimed in a gift circle stays claimed.")
+        }
+        .confirmationDialog(
             "Delete \u{201C}\(selectedList?.name ?? "")\u{201D}?",
             isPresented: $confirmingDelete,
             titleVisibility: .visible
@@ -117,26 +132,55 @@ struct WishlistScreen: View {
     // MARK: - Header & toolbar
 
     private func header(for list: Wishlist) -> some View {
-        Menu {
-            Picker("Wishlist", selection: $selectedID) {
-                ForEach(lists) { Text($0.name).tag($0.id) }
+        VStack(alignment: .leading, spacing: 4) {
+            Menu {
+                Picker("Wishlist", selection: $selectedID) {
+                    ForEach(activeLists) { list in
+                        Label(list.name, systemImage: list.isPrivate ? "lock" : "list.bullet").tag(list.id)
+                    }
+                }
+                if !archivedLists.isEmpty {
+                    Menu("Archived", systemImage: "archivebox") {
+                        Picker("Archived", selection: $selectedID) {
+                            ForEach(archivedLists) { Text($0.name).tag($0.id) }
+                        }
+                    }
+                }
+                Divider()
+                Button("New Wishlist…", systemImage: "plus") { showPrompt(.create) }
+                Button("Rename…", systemImage: "pencil") { showPrompt(.rename) }
+                Button("Occasion Date…", systemImage: "calendar") { editingOccasion = true }
+                if list.isPrivate {
+                    Button("Show to Friends", systemImage: "person.2") { library.setPrivate(list, false) }
+                } else {
+                    Button("Make Private", systemImage: "lock") { confirmingPrivate = true }
+                }
+                Button(list.isArchived ? "Unarchive" : "Archive List", systemImage: "archivebox") {
+                    library.setArchived(list, !list.isArchived)
+                }
+                Button("Delete…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                    .disabled(lists.count < 2)
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    GradientTitle(text: list.name)
+                    Image(systemName: "chevron.down.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Color.brandAccent)
+                        .accessibilityHidden(true)
+                }
             }
-            Divider()
-            Button("New Wishlist…", systemImage: "plus") { showPrompt(.create) }
-            Button("Rename…", systemImage: "pencil") { showPrompt(.rename) }
-            Button("Occasion Date…", systemImage: "calendar") { editingOccasion = true }
-            Button("Delete…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                .disabled(lists.count < 2)
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                GradientTitle(text: list.name)
-                Image(systemName: "chevron.down.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(Color.brandAccent)
-                    .accessibilityHidden(true)
+            .accessibilityLabel("\(list.name), switch wishlist")
+
+            if list.isArchived {
+                Label("Archived. Friends can't see this list.", systemImage: "archivebox")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+            } else if list.isPrivate {
+                Label("Private. Only you can see this list.", systemImage: "lock.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
             }
         }
-        .accessibilityLabel("\(list.name), switch wishlist")
     }
 
     @ToolbarContentBuilder

@@ -11,7 +11,7 @@ Where the CloudKit rebuild stands and what comes next. For how the app is built 
 | 2 | Invite friends to see your wishlists (zone-wide `CKShare`); Friends tab | Done (assumed working; confirm with the two-device checklist below) |
 | 3 | Gift circles: claim gifts and split costs, hidden from the recipient | Built and unit tested, **not yet tested with real iCloud accounts** |
 | 4 | Notifications, occasions, search and polish | Built and unit tested, **notifications not yet tested on real devices** |
-| 4b | Widget, Shortcut, private lists, iPad | Later |
+| 4b | Private lists, archiving, widget, Shortcut | Built and unit tested, **not yet tested on real devices** |
 | 5 | Release: TestFlight and App Store | Planned |
 
 ## Before phase 3: confirm phase 2 works
@@ -124,20 +124,33 @@ Two phones on Debug builds, signed into different iCloud accounts. A follows B; 
 
 Silent pushes are best-effort: iOS can delay them (Low Power Mode, a force-quit app), so some notifications may arrive late. That's expected.
 
-## Phase 4b: Later
+## Phase 4b: Private lists, archiving, widget and Shortcut
 
-Deferred because each needs more than an in-app change:
+**State:** built, with 9 new unit tests, and checked in the simulator. The widget was added to a simulator home screen and shows live data. Not yet tested across real devices.
 
-- **Home screen widget** (next occasion, recently added gifts): needs a WidgetKit extension target sharing the app group store.
-- **"Add to Gifted" Shortcut / App Intent:** an intent that writes to the share-extension inbox, plus signing for the intents.
-- **Private lists:** with zone-wide sharing, a private list must live in a second, unshared zone, and moving a list means moving all its records. That needs a careful migration and its own tests.
-- **iPad:** layout pass plus 13" screenshots (1.0 is iPhone-only by choice).
-- **Price-drop alerts:** would need periodic background refreshes of every link, so it isn't worth it until there's demand.
-- **Archiving lists** after their occasion (received gifts already sink to the bottom).
+- **Private lists:** list menu → Make Private / Show to Friends. A private list and its gifts live in a second iCloud zone (`PrivateWishlists`) that's never shared, so friends can't see them. Making a list private moves its records: they're deleted from the shared zone and created in the private one, under the same names. A deletion only removes a local copy that's still in the zone it was deleted from, so the user's other devices never lose a list that just moved. Moving a gift between a shared and a private list moves its record the same way.
+- **Archiving:** list menu → Archive List. Archived lists are hidden from friends (and from their search and reminders) and tucked into an "Archived" sub-menu. Unarchive brings one back.
+- **Widget:** "Upcoming Occasions", in small and medium home screen sizes plus rectangular and inline lock screen sizes. It counts down to friends' occasions and circle dates, including how many gifts are claimed. It reads the app's store from the app group, refreshes after each sync and just after midnight, and opens the Friends tab when tapped. The user's iCloud identity is shared with it through the app group, so it never shows a circle about the user.
+- **"Add to Gifted" Shortcut:** an App Intent, available in Shortcuts and Siri without setup. Give it a link, or text containing one (e.g. from a share-sheet shortcut); it fills in the details from the page and drops the gift into the share-extension inbox. If the app is open, the gift appears straight away.
+- **Code:** `Gifted/Sync/OwnRecordStore.swift` now holds the record-handling logic that used to live untested in `SyncManager`. `Shared/UpcomingOccasions.swift` is used by both reminders and the widget, so they agree. The theme moved to `Shared/` so the widget matches the app.
+
+### Before phase 5: test on real devices
+
+- [ ] Make a list private on device 1: it disappears from a friend's device, and stays intact (with photos) on your device 2.
+- [ ] Make it shared again: the friend sees it again.
+- [ ] Archive a list: the friend no longer sees it; their reminders for it stop.
+- [ ] Add the widget; after a friend adds an occasion and you open Gifted, the widget updates.
+- [ ] Shortcuts app: run "Add to Gifted" with a product link; the gift appears in the app.
+
+## Later
+
+- **iPad:** kept iPhone-only for 1.0 (decided 2026-12-19). Needs a layout pass and 13" screenshots.
+- **Price-drop alerts:** skipped for now (decided 2026-12-19). iOS background time is too occasional for timely alerts, and shops may block frequent checks.
+- **Archiving automatically** after a one-off occasion passes (archiving is manual today).
 
 ## Phase 5: Release
 
-- [ ] Deploy the CloudKit schema to Production in the CloudKit Console. Record types: `Wishlist`, `WishItem`, `GiftCircle`, `GiftClaim`, `GiftContribution`. Phase 4 added fields: `Wishlist.occasionDate`, `Wishlist.occasionRepeatsYearly`, `WishItem.isMostWanted`, `WishItem.quantity`, `WishItem.isReceived`. A type or field appears in Development only after a Debug build has saved it, so first create a list with an occasion date, a most-wanted gift with a photo and a quantity, mark one received, and make a circle, a claim and a split. TestFlight and App Store builds use Production, and two people can only share if both builds use the same environment.
+- [ ] Deploy the CloudKit schema to Production in the CloudKit Console. Record types: `Wishlist`, `WishItem`, `GiftCircle`, `GiftClaim`, `GiftContribution`. Phase 4 added fields: `Wishlist.occasionDate`, `Wishlist.occasionRepeatsYearly`, `WishItem.isMostWanted`, `WishItem.quantity`, `WishItem.isReceived`; phase 4b added `Wishlist.isArchived`. (Private lists use a second zone, which the app creates itself; there's nothing to deploy for it.) A type or field appears in Development only after a Debug build has saved it, so first create a list with an occasion date, a most-wanted gift with a photo and a quantity, mark one received, and make a circle, a claim and a split. TestFlight and App Store builds use Production, and two people can only share if both builds use the same environment.
 - [x] App icon meets App Store rules (1024×1024, no transparency). Consider refreshing the design.
 - [x] Privacy manifest (`Gifted/PrivacyInfo.xcprivacy`) declaring UserDefaults use.
 - [x] `ITSAppUsesNonExemptEncryption = NO`, so there are no export compliance questions on upload.
@@ -152,7 +165,7 @@ Deferred because each needs more than an in-app change:
 - **No thumbnail in invites:** `UIImage(named: "AppIcon")` returns nil, so Messages shows no picture for invites. Add a dedicated image asset for it.
 - **Price sort with mixed currencies:** sorting compares raw numbers across currencies, and the list total is hidden when currencies differ.
 - **Coarse conflict policy:** the last device to save a record wins, and edits made at the same time on two devices aren't merged field by field.
-- **`SyncManager` event handling has no tests:** move its apply and conflict logic into a testable store, as `FriendStore` does.
+- **`SyncManager` itself is untested:** its record logic now lives in the tested `OwnRecordStore`, but its CKSyncEngine wiring (account changes, retries) can only be tested on devices.
 - **Share extension items wait for the app:** they're only imported and uploaded when Gifted next opens. A background task could pick them up sooner.
 - **Sample friend side effect:** in Debug builds, removing the `-seedSampleData` friend queues a zone deletion for a share that doesn't exist. It's harmless, but noisy in the logs.
 - **Circle members can change any record in the circle:** CloudKit read-write shares don't restrict edits per record, so the app only *chooses* to limit, say, marking bought to the claimer. That's fine between friends, but don't rely on it as security.

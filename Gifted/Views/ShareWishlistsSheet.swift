@@ -37,7 +37,7 @@ struct ShareWishlistsSheet: View {
                         Text("Share your wishlists")
                             .font(.title2.bold())
                             .foregroundStyle(Color.brandInk)
-                        Text("Friends you invite can see all your wishlists: names, photos, prices and links. They can't change anything, and you can stop sharing at any time.")
+                        Text("Friends you invite can see your wishlists (names, photos, prices and links), except any you've made private or archived. They can't change anything, and you can stop sharing at any time.")
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 6)

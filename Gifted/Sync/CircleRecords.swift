@@ -57,11 +57,13 @@ nonisolated enum CircleSchema {
 
 /// What a zone in either database holds.
 nonisolated enum ZoneKind: Equatable {
-    case wishlists, circle, other
+    case wishlists, privateWishlists, circle, other
 
     init(_ zoneID: CKRecordZone.ID) {
         if zoneID.zoneName == CloudSchema.zoneID.zoneName {
             self = .wishlists
+        } else if zoneID.zoneName == CloudSchema.privateZoneID.zoneName {
+            self = .privateWishlists
         } else if zoneID.zoneName.hasPrefix(CircleSchema.zonePrefix) {
             self = .circle
         } else {

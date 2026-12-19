@@ -167,7 +167,7 @@ extension FriendsSync {
         switch ZoneKind(zoneID) {
         case .wishlists: store.removeFriend(ownerName: zoneID.ownerName)
         case .circle: circles.removeCircle(zoneID: zoneID)
-        case .other: break
+        case .privateWishlists, .other: break // Private zones are never shared.
         }
     }
 }

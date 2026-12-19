@@ -11,7 +11,10 @@ import CloudKit
 import Foundation
 
 nonisolated enum CloudSchema {
+    /// All of the user's shared lists; friends get read access to the whole zone.
     static let zoneID = CKRecordZone.ID(zoneName: "Wishlists")
+    /// Private lists. This zone is never shared.
+    static let privateZoneID = CKRecordZone.ID(zoneName: "PrivateWishlists")
 
     enum RecordType {
         static let wishlist = "Wishlist"
@@ -33,10 +36,15 @@ nonisolated enum CloudSchema {
         static let isMostWanted = "isMostWanted"
         static let quantity = "quantity"
         static let isReceived = "isReceived"
+        static let isArchived = "isArchived"
     }
 
-    static func recordID(for id: String) -> CKRecord.ID {
-        CKRecord.ID(recordName: id, zoneID: zoneID)
+    static func recordID(for id: String, in zone: CKRecordZone.ID = zoneID) -> CKRecord.ID {
+        CKRecord.ID(recordName: id, zoneID: zone)
+    }
+
+    static func zoneID(isPrivate: Bool) -> CKRecordZone.ID {
+        isPrivate ? privateZoneID : zoneID
     }
 }
 
@@ -61,20 +69,26 @@ nonisolated extension CKRecord {
 }
 
 /// Starts from the last-known server record when there is one, so saves carry the
-/// right change tag; otherwise creates a brand-new record.
-private nonisolated func baseRecord(type: String, id: String, systemFields: Data?) -> CKRecord {
-    if let systemFields, let record = CKRecord.fromSystemFields(systemFields) {
+/// right change tag; otherwise creates a brand-new record. A list that has moved zones
+/// (made private or shared) starts fresh in its new zone.
+private nonisolated func baseRecord(type: String, id: String, zone: CKRecordZone.ID, systemFields: Data?) -> CKRecord {
+    if let systemFields, let record = CKRecord.fromSystemFields(systemFields), record.recordID.zoneID == zone {
         return record
     }
-    return CKRecord(recordType: type, recordID: CloudSchema.recordID(for: id))
+    return CKRecord(recordType: type, recordID: CloudSchema.recordID(for: id, in: zone))
 }
 
 // MARK: - Wishlist
 
 extension Wishlist {
+    var zoneID: CKRecordZone.ID { CloudSchema.zoneID(isPrivate: isPrivate) }
+    var recordID: CKRecord.ID { CloudSchema.recordID(for: id, in: zoneID) }
+
     func makeRecord() -> CKRecord {
-        let record = baseRecord(type: CloudSchema.RecordType.wishlist, id: id, systemFields: cloudSystemFields)
+        let record = baseRecord(type: CloudSchema.RecordType.wishlist, id: id, zone: zoneID,
+                                systemFields: cloudSystemFields)
         record[CloudSchema.Field.name] = name
+        record[CloudSchema.Field.isArchived] = isArchived
         record[CloudSchema.Field.createdAt] = createdAt
         record[CloudSchema.Field.occasionDate] = occasionDate
         record[CloudSchema.Field.occasionRepeatsYearly] = occasionRepeatsYearly
@@ -87,6 +101,9 @@ extension Wishlist {
         createdAt = fields.createdAt ?? createdAt
         occasionDate = fields.occasionDate
         occasionRepeatsYearly = fields.occasionRepeatsYearly
+        isArchived = fields.isArchived
+        // Which zone it came from is what makes a list private.
+        isPrivate = record.recordID.zoneID == CloudSchema.privateZoneID
     }
 }
 
@@ -95,8 +112,13 @@ extension Wishlist {
 extension WishItem {
     /// Only sets the image when it has changed: keys left unset on a record are left
     /// untouched on the server, so unchanged images aren't re-uploaded on every edit.
+    /// An item lives in the same zone as its list.
+    var zoneID: CKRecordZone.ID { wishlist?.zoneID ?? CloudSchema.zoneID }
+    var recordID: CKRecord.ID { CloudSchema.recordID(for: id, in: zoneID) }
+
     func makeRecord(imageFileDirectory: URL = FileManager.default.temporaryDirectory) -> CKRecord {
-        let record = baseRecord(type: CloudSchema.RecordType.item, id: id, systemFields: cloudSystemFields)
+        let record = baseRecord(type: CloudSchema.RecordType.item, id: id, zone: zoneID,
+                                systemFields: cloudSystemFields)
         record[CloudSchema.Field.title] = title
         // CloudKit has no decimal type; a string keeps prices exact.
         record[CloudSchema.Field.price] = price.map { "\($0)" }
@@ -108,7 +130,7 @@ extension WishItem {
         record[CloudSchema.Field.quantity] = quantity
         record[CloudSchema.Field.isReceived] = isReceived
         record[CloudSchema.Field.wishlist] = wishlist.map {
-            CKRecord.Reference(recordID: CloudSchema.recordID(for: $0.id), action: .none)
+            CKRecord.Reference(recordID: $0.recordID, action: .none)
         }
 
         if imageNeedsUpload {
@@ -185,12 +207,14 @@ nonisolated struct WishlistRecordFields {
     var createdAt: Date?
     var occasionDate: Date?
     var occasionRepeatsYearly: Bool
+    var isArchived: Bool
 
     init(_ record: CKRecord) {
         name = record[CloudSchema.Field.name] as? String
         createdAt = record[CloudSchema.Field.createdAt] as? Date
         occasionDate = record[CloudSchema.Field.occasionDate] as? Date
         occasionRepeatsYearly = record[CloudSchema.Field.occasionRepeatsYearly] as? Bool ?? true
+        isArchived = record[CloudSchema.Field.isArchived] as? Bool ?? false
     }
 }
 
@@ -203,6 +227,7 @@ extension FriendWishlist {
         createdAt = fields.createdAt ?? createdAt
         occasionDate = fields.occasionDate
         occasionRepeatsYearly = fields.occasionRepeatsYearly
+        isArchived = fields.isArchived
     }
 }
 

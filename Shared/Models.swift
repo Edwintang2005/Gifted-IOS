@@ -17,6 +17,10 @@ final class Wishlist {
     /// The occasion this list is for, e.g. a birthday. See `Occasion` for how it repeats.
     var occasionDate: Date?
     var occasionRepeatsYearly: Bool = true
+    /// Private lists live in an iCloud zone that's never shared, so friends can't see them.
+    var isPrivate: Bool = false
+    /// Done with, e.g. after the occasion. Hidden from friends and tucked away in the list menu.
+    var isArchived: Bool = false
 
     @Relationship(deleteRule: .cascade, inverse: \WishItem.wishlist)
     var items: [WishItem] = []

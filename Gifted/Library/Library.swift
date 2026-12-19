@@ -89,8 +89,29 @@ final class Library {
 
     func delete(_ list: Wishlist) {
         let ids = [list.id] + list.items.map(\.id)
+        let wasPrivate = list.isPrivate
         context.delete(list) // Cascades to its items.
-        commit(deleted: ids)
+        commit(deleted: ids, fromPrivateZone: wasPrivate)
+    }
+
+    /// Makes a list private (friends can no longer see it) or shares it again. The list
+    /// and its gifts move to the other iCloud zone: deleted from one, created in the other.
+    func setPrivate(_ list: Wishlist, _ isPrivate: Bool) {
+        guard list.isPrivate != isPrivate else { return }
+        let ids = [list.id] + list.items.map(\.id)
+        let wasPrivate = list.isPrivate
+        list.isPrivate = isPrivate
+        resetForNewZone(list)
+        list.items.forEach(resetForNewZone)
+        commit(saved: ids, deleted: ids, fromPrivateZone: wasPrivate)
+    }
+
+    /// Archived lists are hidden from friends and tucked away in the list menu.
+    func setArchived(_ list: Wishlist, _ isArchived: Bool) {
+        guard list.isArchived != isArchived else { return }
+        list.isArchived = isArchived
+        list.needsUpload = true
+        commit(saved: [list.id])
     }
 
     // MARK: - Items
@@ -141,15 +162,23 @@ final class Library {
 
     func move(_ item: WishItem, to list: Wishlist) {
         guard item.wishlist?.id != list.id else { return }
+        let wasPrivate = item.wishlist?.isPrivate ?? false
         item.wishlist = list
         item.needsUpload = true
-        commit(saved: [item.id])
+        if wasPrivate != list.isPrivate {
+            // Between a shared and a private list, so the record changes zone too.
+            resetForNewZone(item)
+            commit(saved: [item.id], deleted: [item.id], fromPrivateZone: wasPrivate)
+        } else {
+            commit(saved: [item.id])
+        }
     }
 
     func delete(_ item: WishItem) {
         let id = item.id
+        let wasPrivate = item.wishlist?.isPrivate ?? false
         context.delete(item)
-        commit(deleted: [id])
+        commit(deleted: [id], fromPrivateZone: wasPrivate)
     }
 
     // MARK: - Share extension inbox
@@ -184,14 +213,28 @@ final class Library {
         try? context.fetch(FetchDescriptor<Wishlist>(predicate: #Predicate { $0.id == id })).first
     }
 
-    private func commit(saved: [String] = [], deleted: [String] = []) {
+    /// A record in a new zone is a new record: forget the old one's metadata and upload
+    /// everything, photo included.
+    private func resetForNewZone(_ list: Wishlist) {
+        list.cloudSystemFields = nil
+        list.needsUpload = true
+    }
+
+    private func resetForNewZone(_ item: WishItem) {
+        item.cloudSystemFields = nil
+        item.needsUpload = true
+        item.imageNeedsUpload = item.imageData != nil
+    }
+
+    private func commit(saved: [String] = [], deleted: [String] = [], fromPrivateZone: Bool = false) {
         do {
             try context.save()
         } catch {
             logger.error("Couldn't save: \(error)")
             return
         }
+        // Deletes first: a move deletes from the old zone and saves into the new one.
+        if !deleted.isEmpty { sync?.recordDeletes(deleted, inPrivateZone: fromPrivateZone) }
         if !saved.isEmpty { sync?.recordSaves(saved) }
-        if !deleted.isEmpty { sync?.recordDeletes(deleted) }
     }
 }

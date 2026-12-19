@@ -48,6 +48,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     dependencies:
       - target: GiftedShareExtension
+      - target: GiftedWidget
 
   GiftedShareExtension:
     type: app-extension
@@ -61,6 +62,22 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_ENTITLEMENTS: GiftedShareExtension/GiftedShareExtension.entitlements
         INFOPLIST_FILE: GiftedShareExtension/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Gifted
+        SKIP_INSTALL: YES
+
+  GiftedWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - GiftedWidget
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.edwintang.gifted.widget
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: GiftedWidget/GiftedWidget.entitlements
+        INFOPLIST_FILE: GiftedWidget/Info.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Gifted
         SKIP_INSTALL: YES

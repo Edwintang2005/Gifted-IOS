@@ -100,18 +100,7 @@ final class Notifier: NSObject {
             withIdentifiers: pending.map(\.identifier).filter { $0.hasPrefix(Self.reminderPrefix) })
         guard Kind.occasions.isEnabled else { return }
 
-        let lists = ((try? context.fetch(FetchDescriptor<FriendWishlist>())) ?? []).compactMap { list -> OccasionReminders.Occasion? in
-            guard let date = list.nextOccasion, let friend = list.friend else { return nil }
-            return .init(id: list.key, recipientOwnerName: friend.ownerName,
-                         title: "\(friend.displayName)\u{2019}s \(list.name)", date: date, claimedCount: nil)
-        }
-        let circles = ((try? context.fetch(FetchDescriptor<GiftCircle>())) ?? []).visible(to: me).compactMap { circle -> OccasionReminders.Occasion? in
-            guard let date = circle.occasionDate else { return nil }
-            return .init(id: circle.key, recipientOwnerName: circle.recipientOwnerName,
-                         title: circle.title, date: date, claimedCount: circle.claims.count)
-        }
-
-        for reminder in OccasionReminders.plan(lists: lists, circles: circles) {
+        for reminder in OccasionReminders.plan(UpcomingOccasions.load(from: context, me: me)) {
             let content = UNMutableNotificationContent()
             content.title = reminder.title
             content.body = reminder.body
@@ -190,14 +179,7 @@ struct NotificationMessage: Equatable {
 
 /// Plans reminders before friends' occasions: two weeks and two days ahead, at 9am.
 enum OccasionReminders {
-    struct Occasion {
-        var id: String
-        var recipientOwnerName: String
-        var title: String
-        var date: Date
-        /// Set for circles: how many gifts have been claimed so far.
-        var claimedCount: Int?
-    }
+    typealias Occasion = UpcomingOccasion
 
     struct Reminder: Equatable {
         var id: String
@@ -212,12 +194,10 @@ enum OccasionReminders {
 
     static func plan(lists: [Occasion], circles: [Occasion], now: Date = .now,
                      calendar: Calendar = .current) -> [Reminder] {
-        // A circle and the friend's own list for the same day are one occasion; the
-        // circle knows more (what's claimed), so it wins.
-        let circleDays = Set(circles.map { "\($0.recipientOwnerName)|\(calendar.startOfDay(for: $0.date))" })
-        let occasions = circles + lists.filter {
-            !circleDays.contains("\($0.recipientOwnerName)|\(calendar.startOfDay(for: $0.date))")
-        }
+        plan(UpcomingOccasions.merge(lists: lists, circles: circles, calendar: calendar), now: now, calendar: calendar)
+    }
+
+    static func plan(_ occasions: [Occasion], now: Date = .now, calendar: Calendar = .current) -> [Reminder] {
 
         var reminders: [Reminder] = []
         for occasion in occasions {

@@ -8,6 +8,7 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import WidgetKit
 
 @main
 struct GiftedApp: App {
@@ -41,8 +42,15 @@ struct GiftedApp: App {
         let circles = CircleService(context: container.mainContext, cloud: LiveCircleCloud(), identity: identity)
         let notifier = Notifier()
         sync.identity = identity
-        sync.onEvents = { notifier.post($0) }
-        friends.onEvents = { notifier.post($0) }
+        // Friends' and circle changes may change what the widget shows, too.
+        sync.onEvents = { events in
+            notifier.post(events)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        friends.onEvents = { events in
+            notifier.post(events)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
 
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-seedSampleData") {
@@ -83,7 +91,9 @@ struct GiftedApp: App {
         }
         .modelContainer(modelContainer)
         .onChange(of: scenePhase, initial: true) { _, phase in
-            guard phase == .active, !AppEnvironment.isRunningTests else { return }
+            guard !AppEnvironment.isRunningTests else { return }
+            if phase == .background { WidgetCenter.shared.reloadAllTimelines() }
+            guard phase == .active else { return }
             library.importInbox()
             Task {
                 await identity.refresh()
@@ -93,6 +103,7 @@ struct GiftedApp: App {
                 await notifier.refreshStatus()
                 await notifier.rescheduleOccasionReminders(context: modelContainer.mainContext,
                                                            me: identity.userRecordName)
+                WidgetCenter.shared.reloadAllTimelines()
             }
         }
     }

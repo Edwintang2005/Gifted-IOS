@@ -11,10 +11,12 @@ import SwiftUI
 
 struct SearchScreen: View {
     @Query(sort: \WishItem.createdAt, order: .reverse) private var myItems: [WishItem]
-    @Query(sort: \FriendItem.createdAt, order: .reverse) private var friendItems: [FriendItem]
+    @Query(sort: \FriendItem.createdAt, order: .reverse) private var allFriendItems: [FriendItem]
     @State private var query = ""
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var friendItems: [FriendItem] { allFriendItems.filter(\.isOnActiveList) }
 
     private func matches(_ gift: some GiftPresentable) -> Bool {
         gift.title.localizedStandardContains(trimmedQuery) || gift.notes.localizedStandardContains(trimmedQuery)

@@ -12,8 +12,12 @@ import Testing
 final class RecorderSpy: SyncChangeRecorder {
     var saved: [String] = []
     var deleted: [String] = []
+    var deletedFromPrivate: [String] = []
     func recordSaves(_ ids: [String]) { saved += ids }
-    func recordDeletes(_ ids: [String]) { deleted += ids }
+    func recordDeletes(_ ids: [String], inPrivateZone: Bool) {
+        deleted += ids
+        if inPrivateZone { deletedFromPrivate += ids }
+    }
 }
 
 struct LibraryTests {

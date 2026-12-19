@@ -196,14 +196,14 @@ private struct FriendRow: View {
 
     private var summary: String {
         // The next occasion is the most useful thing to know about a friend.
-        let next = friend.wishlists
+        let next = friend.activeWishlists
             .compactMap { list in list.nextOccasion.map { (list.name, $0) } }
             .min { $0.1 < $1.1 }
         if let (name, date) = next {
             return "\(name) \(Occasion.countdown(to: date))"
         }
-        let lists = friend.wishlists.count
-        let gifts = friend.items.count
+        let lists = friend.activeWishlists.count
+        let gifts = friend.items.filter(\.isOnActiveList).count
         return "\(lists) \(lists == 1 ? "list" : "lists") · \(gifts) \(gifts == 1 ? "gift" : "gifts")"
     }
 }

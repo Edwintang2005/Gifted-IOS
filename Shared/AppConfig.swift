@@ -24,6 +24,11 @@ nonisolated enum AppConfig {
             ?? URL.applicationSupportDirectory
     }
 
+    /// Settings the app shares with its extensions (the widget reads the user's identity here).
+    static var sharedDefaults: UserDefaults? { UserDefaults(suiteName: appGroupID) }
+    /// The user's iCloud user record name, cached by the app.
+    static let userRecordNameKey = "cloudUserRecordName"
+
     static var storeURL: URL {
         sharedContainerURL.appending(path: "Gifted.store")
     }

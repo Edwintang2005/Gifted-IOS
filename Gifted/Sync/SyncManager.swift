@@ -6,10 +6,7 @@
 //  using CKSyncEngine. The engine decides when to fetch and send; this class tells it
 //  what changed locally, builds records on request and applies what comes back.
 //
-//  Conflict policy:
-//  - An object that has never reached the server loses to the server's copy
-//    (e.g. the default wishlist created on a second device before its first sync).
-//  - An object that has synced before and has unsent local edits wins.
+//  Applying records, zones and the conflict policy live in OwnRecordStore.
 //
 
 import CloudKit
@@ -21,7 +18,8 @@ import SwiftData
 /// What the rest of the app uses to report local changes that need uploading.
 protocol SyncChangeRecorder: AnyObject {
     func recordSaves(_ ids: [String])
-    func recordDeletes(_ ids: [String])
+    /// Deleted objects can't be looked up any more, so the caller says which zone they were in.
+    func recordDeletes(_ ids: [String], inPrivateZone: Bool)
 }
 
 @Observable
@@ -88,7 +86,7 @@ final class SyncManager: SyncChangeRecorder {
         if savedState == nil {
             engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: CloudSchema.zoneID))])
         }
-        enqueueUnsyncedObjects()
+        enqueue(store.unsyncedRecordIDs())
     }
 
     /// Fetches then sends immediately rather than waiting for the engine's own schedule.
@@ -158,24 +156,24 @@ final class SyncManager: SyncChangeRecorder {
 
     func recordSaves(_ ids: [String]) {
         for id in ids { localEditCount[id, default: 0] += 1 }
-        engine?.state.add(pendingRecordZoneChanges: ids.map { .saveRecord(CloudSchema.recordID(for: $0)) })
+        enqueue(ids.compactMap(store.recordID(forObjectID:)))
     }
 
-    func recordDeletes(_ ids: [String]) {
+    func recordDeletes(_ ids: [String], inPrivateZone: Bool) {
         guard let engine else { return }
-        let recordIDs = ids.map(CloudSchema.recordID(for:))
+        let zone = CloudSchema.zoneID(isPrivate: inPrivateZone)
+        let recordIDs = ids.map { CloudSchema.recordID(for: $0, in: zone) }
         engine.state.remove(pendingRecordZoneChanges: recordIDs.map { .saveRecord($0) })
         engine.state.add(pendingRecordZoneChanges: recordIDs.map { .deleteRecord($0) })
     }
 
-    /// Picks up anything changed while the engine wasn't running, including items
-    /// imported from the share extension.
-    private func enqueueUnsyncedObjects() {
-        let lists = (try? modelContext.fetch(FetchDescriptor<Wishlist>(predicate: #Predicate { $0.needsUpload }))) ?? []
-        let items = (try? modelContext.fetch(FetchDescriptor<WishItem>(predicate: #Predicate { $0.needsUpload }))) ?? []
-        let ids = lists.map(\.id) + items.map(\.id)
-        guard !ids.isEmpty else { return }
-        engine?.state.add(pendingRecordZoneChanges: ids.map { .saveRecord(CloudSchema.recordID(for: $0)) })
+    /// Queues saves, first making sure the private zone exists if any are private.
+    private func enqueue(_ recordIDs: [CKRecord.ID]) {
+        guard let engine, !recordIDs.isEmpty else { return }
+        if recordIDs.contains(where: { $0.zoneID == CloudSchema.privateZoneID }) {
+            engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: CloudSchema.privateZoneID))])
+        }
+        engine.state.add(pendingRecordZoneChanges: recordIDs.map { .saveRecord($0) })
     }
 
     // MARK: - State persistence
@@ -202,13 +200,7 @@ final class SyncManager: SyncChangeRecorder {
         CircleStore(context: modelContext, myUserRecordName: identity?.userRecordName)
     }
 
-    private func wishlist(id: String) -> Wishlist? {
-        try? modelContext.fetch(FetchDescriptor<Wishlist>(predicate: #Predicate { $0.id == id })).first
-    }
-
-    private func item(id: String) -> WishItem? {
-        try? modelContext.fetch(FetchDescriptor<WishItem>(predicate: #Predicate { $0.id == id })).first
-    }
+    private var store: OwnRecordStore { OwnRecordStore(context: modelContext) }
 
     private func save() {
         do {
@@ -275,12 +267,11 @@ extension SyncManager: CKSyncEngineDelegate {
             guard recordsToSave.count + recordIDsToDelete.count < Self.batchSize else { break }
             switch change {
             case .saveRecord(let recordID):
-                let id = recordID.recordName
-                if let record = wishlist(id: id)?.makeRecord() ?? item(id: id)?.makeRecord() {
+                if let record = store.makeRecord(for: recordID) {
                     recordsToSave.append(record)
-                    sentEditCount[id] = localEditCount[id, default: 0]
+                    sentEditCount[recordID.recordName] = localEditCount[recordID.recordName, default: 0]
                 } else {
-                    // Deleted locally before it was ever sent.
+                    // Deleted locally before it was sent, or moved to the other zone.
                     orphanedSaves.append(change)
                 }
             case .deleteRecord(let recordID):
@@ -318,26 +309,14 @@ extension SyncManager: CKSyncEngineDelegate {
     }
 
     private func reuploadEverything(engine: CKSyncEngine) {
-        let lists = (try? modelContext.fetch(FetchDescriptor<Wishlist>())) ?? []
-        let items = (try? modelContext.fetch(FetchDescriptor<WishItem>())) ?? []
-        lists.forEach { $0.needsUpload = true }
-        items.forEach {
-            $0.needsUpload = true
-            $0.imageNeedsUpload = $0.imageData != nil
-        }
+        let recordIDs = store.markEverythingForUpload()
         save()
         engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: CloudSchema.zoneID))])
-        let ids = lists.map(\.id) + items.map(\.id)
-        engine.state.add(pendingRecordZoneChanges: ids.map { .saveRecord(CloudSchema.recordID(for: $0)) })
+        enqueue(recordIDs)
     }
 
     private func deleteAllLocalData() {
-        for list in (try? modelContext.fetch(FetchDescriptor<Wishlist>())) ?? [] {
-            modelContext.delete(list)
-        }
-        for item in (try? modelContext.fetch(FetchDescriptor<WishItem>())) ?? [] {
-            modelContext.delete(item)
-        }
+        store.deleteLists()
         save()
     }
 
@@ -348,7 +327,8 @@ extension SyncManager: CKSyncEngineDelegate {
             circles.removeCircle(zoneID: deletion.zoneID)
             save()
         }
-        for deletion in changes.deletions where deletion.zoneID == CloudSchema.zoneID {
+        for deletion in changes.deletions
+        where [.wishlists, .privateWishlists].contains(ZoneKind(deletion.zoneID)) {
             switch deletion.reason {
             case .encryptedDataReset:
                 // The user reset their encrypted iCloud data; our copy is now the only one.
@@ -359,7 +339,8 @@ extension SyncManager: CKSyncEngineDelegate {
                 reuploadEverything(engine: engine)
             default:
                 // Deleted from another device or from iCloud settings.
-                deleteAllLocalData()
+                store.deleteLists(inZone: deletion.zoneID)
+                save()
             }
         }
     }
@@ -373,84 +354,21 @@ extension SyncManager: CKSyncEngineDelegate {
         circleStore.apply(modifications: records,
                           deletions: changes.deletions.map { ($0.recordID, $0.recordType) })
         defer { if !collector.events.isEmpty { onEvents?(collector.events) } }
-        // Lists first so items in the same batch can link to them.
-        for record in records where record.recordType == CloudSchema.RecordType.wishlist {
-            upsertWishlist(from: record)
-        }
-        for record in records where record.recordType == CloudSchema.RecordType.item {
-            upsertItem(from: record)
-        }
-        for deletion in changes.deletions {
-            let id = deletion.recordID.recordName
-            switch deletion.recordType {
-            case CloudSchema.RecordType.wishlist: wishlist(id: id).map(modelContext.delete)
-            case CloudSchema.RecordType.item: item(id: id).map(modelContext.delete)
-            default: break
-            }
-        }
+        store.apply(modifications: records,
+                    deletions: changes.deletions.map { ($0.recordID, $0.recordType) })
         save()
-    }
-
-    private func upsertWishlist(from record: CKRecord) {
-        let id = record.recordID.recordName
-        let list = wishlist(id: id) ?? {
-            let new = Wishlist(id: id, name: "")
-            modelContext.insert(new)
-            new.needsUpload = false
-            return new
-        }()
-        let hasUnsentEdits = list.needsUpload && list.cloudSystemFields != nil
-        if !hasUnsentEdits {
-            list.apply(record)
-            list.needsUpload = false
-        }
-        list.cloudSystemFields = record.encodedSystemFields
-    }
-
-    private func upsertItem(from record: CKRecord) {
-        let id = record.recordID.recordName
-        let item = item(id: id) ?? {
-            let new = WishItem(id: id, title: "")
-            modelContext.insert(new)
-            new.needsUpload = false
-            return new
-        }()
-        let hasUnsentEdits = item.needsUpload && item.cloudSystemFields != nil
-        if !hasUnsentEdits {
-            item.apply(record)
-            item.needsUpload = false
-            if let listID = WishItem.wishlistID(in: record), item.wishlist?.id != listID {
-                item.wishlist = wishlist(id: listID) ?? placeholderWishlist(id: listID)
-            }
-        }
-        item.cloudSystemFields = record.encodedSystemFields
-    }
-
-    /// Stands in for a list whose record hasn't arrived yet; filled in when it does.
-    private func placeholderWishlist(id: String) -> Wishlist {
-        let list = Wishlist(id: id, name: "Wishlist")
-        modelContext.insert(list)
-        list.needsUpload = false
-        return list
     }
 
     // MARK: Sent changes
 
     private func handleSentRecordZoneChanges(_ sent: CKSyncEngine.Event.SentRecordZoneChanges, engine: CKSyncEngine) {
         var retries: [CKSyncEngine.PendingRecordZoneChange] = []
-        var needsZone = false
+        var missingZones: Set<CKRecordZone.ID> = []
 
         for record in sent.savedRecords {
             let id = record.recordID.recordName
             let editedSinceSend = localEditCount[id, default: 0] != sentEditCount[id, default: 0]
-            if let list = wishlist(id: id) {
-                list.cloudSystemFields = record.encodedSystemFields
-                list.needsUpload = editedSinceSend
-            } else if let item = item(id: id) {
-                item.cloudSystemFields = record.encodedSystemFields
-                item.needsUpload = editedSinceSend
-                if !editedSinceSend { item.imageNeedsUpload = false }
-            }
+            store.markSaved(record, editedSinceSend: editedSinceSend)
             if editedSinceSend { retries.append(.saveRecord(record.recordID)) }
         }
 
@@ -460,18 +378,16 @@ extension SyncManager: CKSyncEngineDelegate {
             switch failure.error.code {
             case .serverRecordChanged:
                 guard let serverRecord = failure.error.serverRecord else { continue }
-                if resolveConflict(id: id, serverRecord: serverRecord) {
+                if store.resolveConflict(id: id, serverRecord: serverRecord) {
                     retries.append(.saveRecord(recordID))
                 }
             case .zoneNotFound:
-                needsZone = true
-                wishlist(id: id)?.cloudSystemFields = nil
-                item(id: id)?.cloudSystemFields = nil
+                missingZones.insert(recordID.zoneID)
+                store.clearSystemFields(id: id)
                 retries.append(.saveRecord(recordID))
             case .unknownItem:
                 // Deleted on another device while we were editing it here.
-                wishlist(id: id).map(modelContext.delete)
-                item(id: id).map(modelContext.delete)
+                store.deleteLocal(recordID)
             case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable,
                  .notAuthenticated, .operationCancelled, .requestRateLimited, .batchRequestFailed:
                 break // The engine retries these itself.
@@ -485,35 +401,12 @@ extension SyncManager: CKSyncEngineDelegate {
             logger.error("Couldn't delete \(recordID.recordName): \(error)")
         }
 
-        if needsZone {
-            engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: CloudSchema.zoneID))])
+        if !missingZones.isEmpty {
+            engine.state.add(pendingDatabaseChanges: missingZones.map { .saveZone(CKRecordZone(zoneID: $0)) })
         }
         if !retries.isEmpty {
             engine.state.add(pendingRecordZoneChanges: retries)
         }
         save()
-    }
-
-    /// Returns true if the local version should be re-sent on top of the server's.
-    private func resolveConflict(id: String, serverRecord: CKRecord) -> Bool {
-        if let list = wishlist(id: id) {
-            let localWins = list.cloudSystemFields != nil
-            if !localWins {
-                list.apply(serverRecord)
-                list.needsUpload = false
-            }
-            list.cloudSystemFields = serverRecord.encodedSystemFields
-            return localWins
-        }
-        if let item = item(id: id) {
-            let localWins = item.cloudSystemFields != nil
-            if !localWins {
-                item.apply(serverRecord)
-                item.needsUpload = false
-            }
-            item.cloudSystemFields = serverRecord.encodedSystemFields
-            return localWins
-        }
-        return false
     }
 }

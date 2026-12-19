@@ -46,7 +46,7 @@ struct FriendProfileView: View {
     }
 
     private var lists: [FriendWishlist] {
-        friend.wishlists.sorted { $0.createdAt < $1.createdAt }
+        friend.activeWishlists.sorted { $0.createdAt < $1.createdAt }
     }
 
     private var selectedList: FriendWishlist? {

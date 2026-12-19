@@ -135,7 +135,7 @@ struct StartCircleSheet: View {
 
     /// Starts from the friend's soonest occasion, if one of their lists has a date.
     private func prefillFromWishlist() {
-        let next = friend.wishlists
+        let next = friend.activeWishlists
             .compactMap { list in list.nextOccasion.map { (list.name, $0) } }
             .min { $0.1 < $1.1 }
         guard let (name, nextDate) = next else { return }

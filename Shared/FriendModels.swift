@@ -39,6 +39,7 @@ final class FriendWishlist {
     var createdAt: Date
     var occasionDate: Date?
     var occasionRepeatsYearly: Bool = true
+    var isArchived: Bool = false
     var friend: Friend?
 
     @Relationship(deleteRule: .cascade, inverse: \FriendItem.wishlist)
@@ -150,6 +151,16 @@ extension Wishlist {
     var nextOccasion: Date? {
         occasionDate.flatMap { Occasion.nextDate(from: $0, repeatsYearly: occasionRepeatsYearly) }
     }
+}
+
+extension Friend {
+    /// The lists to show: archived ones are done with.
+    var activeWishlists: [FriendWishlist] { wishlists.filter { !$0.isArchived } }
+}
+
+extension FriendItem {
+    /// False for gifts on a list the friend has archived.
+    var isOnActiveList: Bool { wishlist?.isArchived != true }
 }
 
 extension FriendWishlist {

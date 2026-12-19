@@ -19,7 +19,7 @@ final class CloudIdentity {
     @ObservationIgnored private lazy var container = CKContainer(identifier: AppConfig.cloudKitContainerID)
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let logger = Logger(subsystem: "com.edwintang.gifted", category: "Identity")
-    @ObservationIgnored private static let cacheKey = "cloudUserRecordName"
+    @ObservationIgnored private static let cacheKey = AppConfig.userRecordNameKey
 
     init(defaults: UserDefaults = .standard, userRecordName: String? = nil) {
         self.defaults = defaults
@@ -41,9 +41,12 @@ final class CloudIdentity {
             let id = try await container.userRecordID()
             userRecordName = id.recordName
             defaults.set(id.recordName, forKey: Self.cacheKey)
+            // The widget needs it too, to never show a circle about the user.
+            AppConfig.sharedDefaults?.set(id.recordName, forKey: Self.cacheKey)
         } catch let error as CKError where error.code == .notAuthenticated {
             userRecordName = nil
             defaults.removeObject(forKey: Self.cacheKey)
+            AppConfig.sharedDefaults?.removeObject(forKey: Self.cacheKey)
         } catch {
             // Offline or similar: keep the cached value.
             logger.error("Couldn't look up the iCloud user: \(error)")

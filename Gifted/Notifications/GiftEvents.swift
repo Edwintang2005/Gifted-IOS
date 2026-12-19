@@ -27,8 +27,3 @@ final class GiftEventCollector {
         events.append(event)
     }
 }
-
-extension GiftCircle {
-    /// "Sam Lee’s Birthday"
-    var title: String { "\(recipientName)\u{2019}s \(occasion)" }
-}

@@ -18,6 +18,8 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>CA92.1</string>
+				<!-- Shares the user's iCloud identity with the widget via the app group. -->
+				<string>1C8F.1</string>
 			</array>
 		</dict>
 	</array>
