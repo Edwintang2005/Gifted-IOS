@@ -441,12 +441,14 @@ final class LiveCircleCloud: CircleCloud {
     }
 
     func createZone(_ zoneID: CKRecordZone.ID) async throws {
-        _ = try await container.privateCloudDatabase.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)],
-                                                                        deleting: [])
+        let results = try await container.privateCloudDatabase.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)],
+                                                                                  deleting: [])
+        try CloudConfirm.zonesSaved(results.saveResults, [zoneID])
     }
 
     func deleteZone(_ zoneID: CKRecordZone.ID, in database: CircleDatabase) async throws {
-        _ = try await self.database(database).modifyRecordZones(saving: [], deleting: [zoneID])
+        let results = try await self.database(database).modifyRecordZones(saving: [], deleting: [zoneID])
+        try CloudConfirm.zonesDeleted(results.deleteResults, [zoneID])
     }
 
     func save(_ records: [CKRecord], in database: CircleDatabase, atomically: Bool) async throws

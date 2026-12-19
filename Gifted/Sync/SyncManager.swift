@@ -155,7 +155,9 @@ final class SyncManager: SyncChangeRecorder {
         let database = container.privateCloudDatabase
         // The zone must exist on the server before it can be shared, and everything
         // made offline should be uploaded so friends see the whole list.
-        _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: CloudSchema.zoneID)], deleting: [])
+        let zoneResults = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: CloudSchema.zoneID)],
+                                                               deleting: [])
+        try CloudConfirm.zonesSaved(zoneResults.saveResults, [CloudSchema.zoneID])
         try? await engine?.sendChanges()
 
         let share = try await fetchShare() ?? CKShare(recordZoneID: CloudSchema.zoneID)
@@ -192,7 +194,8 @@ final class SyncManager: SyncChangeRecorder {
                 let zoneIDs = try await database.allRecordZones().map(\.zoneID)
                     .filter { $0 != CKRecordZone.default().zoneID }
                 if !zoneIDs.isEmpty {
-                    _ = try await database.modifyRecordZones(saving: [], deleting: zoneIDs)
+                    let results = try await database.modifyRecordZones(saving: [], deleting: zoneIDs)
+                    try CloudConfirm.zonesDeleted(results.deleteResults, zoneIDs)
                 }
             } catch {
                 logger.error("Couldn't delete iCloud data: \(error)")

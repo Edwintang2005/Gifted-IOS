@@ -93,6 +93,11 @@ final class FriendsSync {
         }
         do {
             _ = try await container.accept(metadata)
+            if !(await waitForSharedZone(zoneID)) {
+                notice = isCircle
+                    ? "You've joined the circle. It'll appear here once iCloud catches up."
+                    : "You're following them now. Their lists will appear once iCloud catches up."
+            }
             if !isCircle {
                 store.ensureFriend(ownerName: ownerName,
                                    displayName: ShareTitle.ownerDisplayName(for: metadata.share))
@@ -104,6 +109,22 @@ final class FriendsSync {
             logger.error("Couldn't accept share: \(error)")
             lastError = "Couldn't open that invite. Check you're signed in to iCloud and try again."
         }
+    }
+
+    /// An accepted share's zone appears in the shared database a moment later, not
+    /// straight away, so a fetch made at once can miss it. Waits up to five seconds.
+    /// A zone that never appears usually means the two devices use different CloudKit
+    /// environments (a Debug build and a TestFlight build can't share with each other).
+    private func waitForSharedZone(_ zoneID: CKRecordZone.ID) async -> Bool {
+        for attempt in 1...5 {
+            if case .success? = try? await container.sharedCloudDatabase.recordZones(for: [zoneID])[zoneID] {
+                return true
+            }
+            logger.notice("Accepted zone not visible yet (attempt \(attempt) of 5)")
+            try? await Task.sleep(for: .seconds(1))
+        }
+        logger.error("Accepted a share but its zone never appeared. Are both devices on the same CloudKit environment?")
+        return false
     }
 
     /// Stops following a friend: leaves their share and forgets their lists locally.
@@ -129,7 +150,8 @@ final class FriendsSync {
         do {
             let zoneIDs = try await database.allRecordZones().map(\.zoneID)
             if !zoneIDs.isEmpty {
-                _ = try await database.modifyRecordZones(saving: [], deleting: zoneIDs)
+                let results = try await database.modifyRecordZones(saving: [], deleting: zoneIDs)
+                try CloudConfirm.zonesDeleted(results.deleteResults, zoneIDs)
             }
         } catch let error as CKError where error.code == .notAuthenticated {
             // Signed out: there are no shares to leave.

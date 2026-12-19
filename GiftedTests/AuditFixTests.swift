@@ -236,3 +236,36 @@ struct IdentityTests {
         #expect(changes == [nil]) // only real changes are announced
     }
 }
+
+/// Patterns taken from a CloudKit app proven on devices: a failed zone can sit inside
+/// a call that didn't throw, so each zone's own result decides.
+struct CloudConfirmTests {
+    let zone = CKRecordZone.ID(zoneName: "Wishlists", ownerName: CKCurrentUserDefaultName)
+    let other = CKRecordZone.ID(zoneName: "Circle-1", ownerName: CKCurrentUserDefaultName)
+
+    @Test func aZoneThatFailedInsideTheResultIsAnError() {
+        let results: [CKRecordZone.ID: Result<Void, Error>] = [
+            zone: .success(()), other: .failure(CKError(.networkFailure)),
+        ]
+        #expect(throws: CKError.self) { try CloudConfirm.zonesDeleted(results, [zone, other]) }
+    }
+
+    @Test func aZoneAlreadyGoneCountsAsDeleted() throws {
+        let results: [CKRecordZone.ID: Result<Void, Error>] = [
+            zone: .failure(CKError(.zoneNotFound)), other: .failure(CKError(.userDeletedZone)),
+        ]
+        try CloudConfirm.zonesDeleted(results, [zone, other])
+    }
+
+    @Test func aZoneMissingFromTheResultIsUnconfirmed() {
+        let saved: [CKRecordZone.ID: Result<CKRecordZone, Error>] = [:]
+        #expect(throws: CKError.self) { try CloudConfirm.zonesSaved(saved, [zone]) }
+        let deleted: [CKRecordZone.ID: Result<Void, Error>] = [zone: .success(())]
+        #expect(throws: CKError.self) { try CloudConfirm.zonesDeleted(deleted, [zone, other]) }
+    }
+
+    @Test func savedZonesPass() throws {
+        let saved: [CKRecordZone.ID: Result<CKRecordZone, Error>] = [zone: .success(CKRecordZone(zoneID: zone))]
+        try CloudConfirm.zonesSaved(saved, [zone])
+    }
+}
