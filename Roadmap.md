@@ -163,6 +163,8 @@ The "Before TestFlight" items from [Audit.md](Audit.md), done and covered by 20 
 
 ### Before TestFlight: test on real devices
 
+Use Debug builds on every device: a Debug build uses the Development environment and a TestFlight build uses Production, so they can't see each other's shares. A share whose zone never appears after accepting usually means the devices are on different environments.
+
 First of all, on two accounts, A and B:
 
 - [ ] B follows A, then starts a circle for A and adds A by mistake. A must never see it. If A does, the identity check is wrong: a friend's zone owner name doesn't match their own `userRecordID().recordName`, and the recipient check needs redesigning before anything ships.
@@ -184,7 +186,10 @@ Then:
 
 ## Phase 5: Release
 
-- [ ] Deploy the CloudKit schema to Production in the CloudKit Console. Record types: `Wishlist`, `WishItem`, `GiftCircle`, `GiftClaim`, `GiftContribution`. Phase 4 added fields: `Wishlist.occasionDate`, `Wishlist.occasionRepeatsYearly`, `WishItem.isMostWanted`, `WishItem.quantity`, `WishItem.isReceived`; phase 4b added `Wishlist.isArchived`; the audit fixes added `Wishlist.isPrivate`, `GiftClaim.claimID` and `GiftContribution.claimID`. (Private lists use a second zone, which the app creates itself; there's nothing to deploy for it.) A type or field appears in Development only after a Debug build has saved it, so first create a list with an occasion date, a most-wanted gift with a photo and a quantity, mark one received, and make a circle, a claim and a split. TestFlight and App Store builds use Production, and two people can only share if both builds use the same environment.
+- [ ] Deploy the CloudKit schema to Production in the CloudKit Console. Record types: `Wishlist`, `WishItem`, `GiftCircle`, `GiftClaim`, `GiftContribution`. Phase 4 added fields: `Wishlist.occasionDate`, `Wishlist.occasionRepeatsYearly`, `WishItem.isMostWanted`, `WishItem.quantity`, `WishItem.isReceived`; phase 4b added `Wishlist.isArchived`; the audit fixes added `Wishlist.isPrivate`, `GiftClaim.claimID` and `GiftContribution.claimID`. (Private lists use a second zone, which the app creates itself; there's nothing to deploy for it.) A type or field appears in Development only after a Debug build has saved it, so first, on a device: create a list with an occasion date, a most-wanted gift with a photo and a quantity, mark one received, make a list private and archive another, share your lists, and make a circle with a claim and a split that someone pledges to. TestFlight and App Store builds use Production, and two people can only share if both builds use the same environment.
+  - **Share a list and create a circle before deploying.** Sharing needs the system record type `cloudkit.share`, which CloudKit only adds to Development the first time a share is actually saved, and it can't be added by hand in the Console. Deploy without it and the first share anyone makes in the App Store build fails with "Cannot create new type cloudkit.share in production schema". (Learnt the hard way in Red String.)
+  - After deploying, switch the Console to Production and check that all five record types **and `cloudkit.share`** are listed. Deploy again after adding any field: Production never creates anything itself.
+  - **Decide on encryption first.** A field's encryption is fixed when the field is created, and an existing field can't be made encrypted later (only replaced by a new field). Gift names, notes and links are currently stored unencrypted, so CloudKit (Apple) can read them, though no one else can. If they should be end-to-end encrypted, as Red String does with `encryptedValues`, change it before the first Production deploy and reset the Development schema.
 - [x] App icon meets App Store rules (1024×1024, no transparency). Consider refreshing the design.
 - [x] Privacy manifest (`Gifted/PrivacyInfo.xcprivacy`) declaring UserDefaults use.
 - [x] `ITSAppUsesNonExemptEncryption = NO`, so there are no export compliance questions on upload.

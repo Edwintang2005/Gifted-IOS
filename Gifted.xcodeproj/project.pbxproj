@@ -32,6 +32,7 @@
 		4B8BA2380D4BE18EE5ED30AB /* CircleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A92ED2443FD97AC78F8383EA /* CircleTests.swift */; };
 		4FCC914702851600FCE314F6 /* CircleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C749F0E288AAA37B701EAB2B /* CircleView.swift */; };
 		54D92ABB4344CEC6B4037411 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B128E720373DF749E89CBB0E /* PrivacyInfo.xcprivacy */; };
+		5622821684C4D397D91DDEDE /* CloudConfirm.swift in Sources */ = {isa = PBXBuildFile; fileRef = D442BDB94F33978E827BB412 /* CloudConfirm.swift */; };
 		57EA6A333EFCDC633B63FE72 /* FriendStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2499A9BF260558D65702ACF5 /* FriendStoreTests.swift */; };
 		602F1B09DACD0F737C8FEAD6 /* CircleRecords.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C25060E9A7D00917EA4C3A /* CircleRecords.swift */; };
 		6095D5F41D24C6692A720889 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0990F7F25AD5752C737575DB /* Models.swift */; };
@@ -188,6 +189,7 @@
 		C749F0E288AAA37B701EAB2B /* CircleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircleView.swift; sourceTree = "<group>"; };
 		CD5C7882286F287739C5D3F5 /* ShareWishlistsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareWishlistsSheet.swift; sourceTree = "<group>"; };
 		CFF4440E2E8388FD1594E2D8 /* ImageProcessing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageProcessing.swift; sourceTree = "<group>"; };
+		D442BDB94F33978E827BB412 /* CloudConfirm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudConfirm.swift; sourceTree = "<group>"; };
 		D639C9898E46C0EF2FE330D4 /* AddGiftIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddGiftIntent.swift; sourceTree = "<group>"; };
 		DAF29E56B21255A003842EC4 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
 		DF572737C59D084C1920D4E7 /* PageMetadataParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageMetadataParser.swift; sourceTree = "<group>"; };
@@ -298,6 +300,7 @@
 				F0C25060E9A7D00917EA4C3A /* CircleRecords.swift */,
 				1567C5282CAA45D67D195B12 /* CircleService.swift */,
 				1E9DAE9E9FDBF28E9AE9D44B /* CircleStore.swift */,
+				D442BDB94F33978E827BB412 /* CloudConfirm.swift */,
 				BF828DE75FBEF86CFB397F52 /* CloudIdentity.swift */,
 				AA24734A49879D869DE3E443 /* FriendsSync.swift */,
 				9475766A573A99EEF5AEB911 /* FriendStore.swift */,
@@ -602,6 +605,7 @@
 				1EDBD865A0910F930BD3F87D /* CircleService.swift in Sources */,
 				FCF008E6744E5D8AA69C5BE0 /* CircleStore.swift in Sources */,
 				4FCC914702851600FCE314F6 /* CircleView.swift in Sources */,
+				5622821684C4D397D91DDEDE /* CloudConfirm.swift in Sources */,
 				2B954FFCAD1B279BC498A09A /* CloudIdentity.swift in Sources */,
 				D3810FA0648B155364CF66EB /* FriendModels.swift in Sources */,
 				B68B583961006CD4FE4800E0 /* FriendProfileView.swift in Sources */,
