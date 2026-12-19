@@ -4,6 +4,28 @@ A wishlist app for iPhone, written in SwiftUI. Save things you'd love to receive
 
 Supports: iPhone, iOS 17.0+
 
+# Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="Screenshots/home.png" width="230" alt="A wishlist with a birthday countdown"><br><sub>Your wishlist, with an occasion countdown</sub></td>
+    <td align="center"><img src="Screenshots/gift.png" width="230" alt="A gift's details"><br><sub>A gift, marked most wanted</sub></td>
+    <td align="center"><img src="Screenshots/add-gift.png" width="230" alt="Adding a gift"><br><sub>Add a gift from a link or photo</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="Screenshots/friends.png" width="230" alt="Friends and gift circles"><br><sub>Friends and your gift circles</sub></td>
+    <td align="center"><img src="Screenshots/friend-profile.png" width="230" alt="A friend's wishlist with claimed and split badges"><br><sub>A friend's list: what's claimed or split</sub></td>
+    <td align="center"><img src="Screenshots/split.png" width="230" alt="Splitting a gift with other gifters"><br><sub>Split a gift with other gifters</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="Screenshots/gift-circle.png" width="230" alt="A gift circle"><br><sub>A gift circle the recipient can't see</sub></td>
+    <td align="center"><img src="Screenshots/search.png" width="230" alt="Search across gifts"><br><sub>Search your and your friends' gifts</sub></td>
+    <td align="center"><img src="Screenshots/widget.png" width="230" alt="Home screen widget"><br><sub>Upcoming occasions widget</sub></td>
+  </tr>
+</table>
+
+<sub>Shown with the app's built-in sample data (launch with `-seedSampleData`).</sub>
+
 # Significance
 
 This app started as the project I used to learn Git, AWS and UI/UX design. Undertaken as a passion project, it is designed to mitigate the social awkwardness of trying to figure out what someone wants come gift-giving season. Users update it as they find products they would like, either by snapping a photo for a quick add or by importing website links.
