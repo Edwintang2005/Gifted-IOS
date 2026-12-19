@@ -57,7 +57,9 @@ struct CircleStore {
         // What things looked like before this batch, so only real news becomes an event:
         // joining a circle shouldn't announce every claim already in it.
         let before = events == nil || circleRecords.isEmpty ? [] : (try? context.fetch(FetchDescriptor<GiftCircle>())) ?? []
-        let knownCircles = Set(before.filter { !$0.isPlaceholder }.map(\.key))
+        // Only circles the user can see are news. While the user's identity is unknown
+        // that excludes everyone else's circles, which might be about them.
+        let knownCircles = Set(before.filter { $0.isVisible(to: myUserRecordName) }.map(\.key))
         let underPledged = Set(before.flatMap(\.claims).filter { claim in
             guard claim.claimMode == .split, let price = claim.itemPrice else { return false }
             return claim.pledgedTotal < price

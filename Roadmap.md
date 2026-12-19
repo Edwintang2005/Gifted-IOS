@@ -12,6 +12,7 @@ Where the CloudKit rebuild stands and what comes next. For how the app is built 
 | 3 | Gift circles: claim gifts and split costs, hidden from the recipient | Built and unit tested, **not yet tested with real iCloud accounts** |
 | 4 | Notifications, occasions, search and polish | Built and unit tested, **notifications not yet tested on real devices** |
 | 4b | Private lists, archiving, widget, Shortcut | Built and unit tested, **not yet tested on real devices** |
+| Audit | "Before TestFlight" fixes from [Audit.md](Audit.md) | Done and unit tested, **not yet tested on real devices** |
 | 5 | Release: TestFlight and App Store | Planned |
 
 ## Before phase 3: confirm phase 2 works
@@ -129,7 +130,7 @@ Silent pushes are best-effort: iOS can delay them (Low Power Mode, a force-quit 
 **State:** built, with 9 new unit tests, and checked in the simulator. The widget was added to a simulator home screen and shows live data. Not yet tested across real devices.
 
 - **Private lists:** list menu → Make Private / Show to Friends. A private list and its gifts live in a second iCloud zone (`PrivateWishlists`) that's never shared, so friends can't see them. Making a list private moves its records: they're deleted from the shared zone and created in the private one, under the same names. A deletion only removes a local copy that's still in the zone it was deleted from, so the user's other devices never lose a list that just moved. Moving a gift between a shared and a private list moves its record the same way.
-- **Archiving:** list menu → Archive List. Archived lists are hidden from friends (and from their search and reminders) and tucked into an "Archived" sub-menu. Unarchive brings one back.
+- **Archiving:** list menu → Archive List. Archived lists are tucked into an "Archived" sub-menu, and (since the audit fixes) move to the private zone like private lists, so friends can't see them at all. Unarchive brings one back.
 - **Widget:** "Upcoming Occasions", in small and medium home screen sizes plus rectangular and inline lock screen sizes. It counts down to friends' occasions and circle dates, including how many gifts are claimed. It reads the app's store from the app group, refreshes after each sync and just after midnight, and opens the Friends tab when tapped. The user's iCloud identity is shared with it through the app group, so it never shows a circle about the user.
 - **"Add to Gifted" Shortcut:** an App Intent, available in Shortcuts and Siri without setup. Give it a link, or text containing one (e.g. from a share-sheet shortcut); it fills in the details from the page and drops the gift into the share-extension inbox. If the app is open, the gift appears straight away.
 - **Code:** `Gifted/Sync/OwnRecordStore.swift` now holds the record-handling logic that used to live untested in `SyncManager`. `Shared/UpcomingOccasions.swift` is used by both reminders and the widget, so they agree. The theme moved to `Shared/` so the widget matches the app.
@@ -142,6 +143,39 @@ Silent pushes are best-effort: iOS can delay them (Low Power Mode, a force-quit 
 - [ ] Add the widget; after a friend adds an occasion and you open Gifted, the widget updates.
 - [ ] Shortcuts app: run "Add to Gifted" with a product link; the gift appears in the app.
 
+## Audit fixes (December 2026)
+
+The "Before TestFlight" items from [Audit.md](Audit.md), done and covered by 20 new unit tests (84 in total).
+
+- **Surprise circles fail closed.** Someone else's circle is shown, notified about, reminded of or put in the widget only once the user's iCloud identity is known and the circle isn't about them. A circle invite is only accepted after the identity is confirmed. On an account change the cached identity is cleared straight away, and circles about the user are left whenever the identity changes.
+- **Zone moves are safe across devices.** Each list and gift remembers where its server copy is (its archived system fields), separately from where it belongs.
+  - A move made on another device wins, even when this device has unsent edits. The edits are kept and re-sent to the new zone instead of the list being deleted.
+  - Records found in the wrong zone are moved to where they belong. This covers a gift added on one device while another made its list private, and lists archived before archiving went private.
+  - Making a list private and shared again before syncing no longer loses edits.
+- **First sync on a new device fetches before it sends,** so an empty default list can't land beside, or on top of, the user's real one. An unneeded default list is then dropped.
+- **Retries:** saves that failed (e.g. iCloud full) are re-queued on every sync. Failed deletes are remembered and retried, so friends don't keep seeing deleted gifts. Events from a replaced sync engine are ignored.
+- **Archived lists go private:** see Phase 4b. Wishlist records now carry an `isPrivate` field, because the zone alone no longer says whether a list is private.
+- **Invite-only sharing:** "anyone with the link" is gone, and existing shares are switched to invite-only the next time sharing is opened.
+- **Gift circles:** releasing a gift (or cancelling a split) first checks the claim on the server is still the same one, so a device that hasn't caught up can't delete someone else's newer claim. Each claim has a `claimID`; pledges carry it, are saved together with the claim, and fail if the split has been cancelled. Leftover pledges from an earlier claim no longer count towards a new one.
+- **Prices:** numeric JSON-LD prices (`"price": 19.99,`) were read as 1999, and are now read correctly. Ranges ("$1,299 - $1,499") take the first price.
+- **Occasion dates** are stored as a calendar day (midday UTC), so 14 March is 14 March for friends in every time zone. Older dates are read as before. 29 February birthdays fall on the 28th in other years.
+- **Settings:** Delete All My Data, plus Privacy Policy ([PRIVACY.md](PRIVACY.md)) and Help & Feedback links.
+
+### Before TestFlight: test on real devices
+
+First of all, on two accounts, A and B:
+
+- [ ] B follows A, then starts a circle for A and adds A by mistake. A must never see it. If A does, the identity check is wrong: a friend's zone owner name doesn't match their own `userRecordID().recordName`, and the recipient check needs redesigning before anything ships.
+
+Then:
+
+- [ ] On a fresh install signed into an account with a private default list, the list stays private, with no second "My Wishlist".
+- [ ] Rename a list on device 2 while offline, make it private on device 1, then bring device 2 online. The list survives on both, private, with the new name.
+- [ ] Archive a list: it disappears from a friend's device. Unarchive it: it comes back.
+- [ ] Two members: B releases a gift on one device while C claims it. B's other, stale device then taps Release: C's claim stays.
+- [ ] A friend in Los Angeles sees the same occasion date as the owner in Sydney.
+- [ ] Delete All My Data on a test account: lists, shares and organised circles are gone from iCloud (check in the CloudKit Console), and friends lose access.
+
 ## Later
 
 - **iPad:** kept iPhone-only for 1.0 (decided 2026-12-19). Needs a layout pass and 13" screenshots.
@@ -150,15 +184,15 @@ Silent pushes are best-effort: iOS can delay them (Low Power Mode, a force-quit 
 
 ## Phase 5: Release
 
-- [ ] Deploy the CloudKit schema to Production in the CloudKit Console. Record types: `Wishlist`, `WishItem`, `GiftCircle`, `GiftClaim`, `GiftContribution`. Phase 4 added fields: `Wishlist.occasionDate`, `Wishlist.occasionRepeatsYearly`, `WishItem.isMostWanted`, `WishItem.quantity`, `WishItem.isReceived`; phase 4b added `Wishlist.isArchived`. (Private lists use a second zone, which the app creates itself; there's nothing to deploy for it.) A type or field appears in Development only after a Debug build has saved it, so first create a list with an occasion date, a most-wanted gift with a photo and a quantity, mark one received, and make a circle, a claim and a split. TestFlight and App Store builds use Production, and two people can only share if both builds use the same environment.
+- [ ] Deploy the CloudKit schema to Production in the CloudKit Console. Record types: `Wishlist`, `WishItem`, `GiftCircle`, `GiftClaim`, `GiftContribution`. Phase 4 added fields: `Wishlist.occasionDate`, `Wishlist.occasionRepeatsYearly`, `WishItem.isMostWanted`, `WishItem.quantity`, `WishItem.isReceived`; phase 4b added `Wishlist.isArchived`; the audit fixes added `Wishlist.isPrivate`, `GiftClaim.claimID` and `GiftContribution.claimID`. (Private lists use a second zone, which the app creates itself; there's nothing to deploy for it.) A type or field appears in Development only after a Debug build has saved it, so first create a list with an occasion date, a most-wanted gift with a photo and a quantity, mark one received, and make a circle, a claim and a split. TestFlight and App Store builds use Production, and two people can only share if both builds use the same environment.
 - [x] App icon meets App Store rules (1024×1024, no transparency). Consider refreshing the design.
 - [x] Privacy manifest (`Gifted/PrivacyInfo.xcprivacy`) declaring UserDefaults use.
 - [x] `ITSAppUsesNonExemptEncryption = NO`, so there are no export compliance questions on upload.
 - [x] iPhone only, version 1.0.
-- [ ] Settings: add **Delete All My Data**, which deletes the iCloud zones, leaves all shares and wipes local data.
-- [ ] Privacy policy URL, and the App Privacy answers. Data lives in the user's own iCloud; the app has no server and no analytics.
+- [x] Settings: **Delete All My Data** deletes the iCloud zones, leaves all shares and wipes local data.
+- [x] Privacy policy: [PRIVACY.md](PRIVACY.md), linked from Settings at `AppConfig.privacyPolicyURL`. Push it to `main` before submitting, and enter the same URL in App Store Connect. App Privacy answers: "Data Not Collected".
 - [ ] Screenshots, App Store description, TestFlight beta with a few friend groups.
-- [ ] Turn `-seedSampleData` off in release, and keep the sample-data code behind `#if DEBUG`.
+- [x] Sample data is Debug-only (`#if DEBUG`), and the scheme passes no launch arguments.
 
 ## Known issues and tech debt
 
@@ -168,6 +202,7 @@ Silent pushes are best-effort: iOS can delay them (Low Power Mode, a force-quit 
 - **`SyncManager` itself is untested:** its record logic now lives in the tested `OwnRecordStore`, but its CKSyncEngine wiring (account changes, retries) can only be tested on devices.
 - **Share extension items wait for the app:** they're only imported and uploaded when Gifted next opens. A background task could pick them up sooner.
 - **Sample friend side effect:** in Debug builds, removing the `-seedSampleData` friend queues a zone deletion for a share that doesn't exist. It's harmless, but noisy in the logs.
+- **Leftover pledges stay in iCloud:** a pledge made by someone whose device hadn't seen a split cancelled stays in the circle's zone, but it's tied to the old claim, so it's ignored. It's deleted with the circle.
 - **Circle members can change any record in the circle:** CloudKit read-write shares don't restrict edits per record, so the app only *chooses* to limit, say, marking bought to the claimer. That's fine between friends, but don't rely on it as security.
 - **Circle actions need a connection:** they're saved straight to iCloud so claims are confirmed. Offline taps show an error rather than queueing.
 - **Member names depend on iCloud:** the circle lists members using the names iCloud shares with participants. If it shares none, the list says members appear once they've joined.

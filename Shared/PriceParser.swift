@@ -9,7 +9,7 @@ nonisolated enum PriceParser {
     /// Parses prices as written on shop pages or typed by people, e.g. "$1,299.00",
     /// "1.299,00 €", "49.95", "1 299". Returns nil when there's no usable number.
     static func parse(_ text: String) -> Decimal? {
-        let kept = text.filter { $0.isNumber || $0 == "." || $0 == "," }
+        let kept = firstNumber(in: text).filter { $0.isNumber || $0 == "." || $0 == "," }
         guard kept.contains(where: \.isNumber) else { return nil }
 
         let lastDot = kept.lastIndex(of: ".")
@@ -45,5 +45,26 @@ nonisolated enum PriceParser {
 
         normalised = normalised.trimmingCharacters(in: CharacterSet(charactersIn: "."))
         return Decimal(string: normalised, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    /// The first number in the text, with any separators inside it: "1,299.00" from
+    /// "$1,299.00 - $1,499.00", "19.99" from "19.99," (JSON). A separator only counts
+    /// when a digit follows it.
+    static func firstNumber(in text: String) -> String {
+        let characters = Array(text)
+        guard let start = characters.firstIndex(where: \.isNumber) else { return "" }
+        let separators: Set<Character> = [".", ",", " ", "\u{00A0}", "\u{202F}"]
+        var end = start
+        while end + 1 < characters.count {
+            let next = characters[end + 1]
+            if next.isNumber {
+                end += 1
+            } else if separators.contains(next), end + 2 < characters.count, characters[end + 2].isNumber {
+                end += 2
+            } else {
+                break
+            }
+        }
+        return String(characters[start...end])
     }
 }

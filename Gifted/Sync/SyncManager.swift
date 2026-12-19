@@ -18,8 +18,8 @@ import SwiftData
 /// What the rest of the app uses to report local changes that need uploading.
 protocol SyncChangeRecorder: AnyObject {
     func recordSaves(_ ids: [String])
-    /// Deleted objects can't be looked up any more, so the caller says which zone they were in.
-    func recordDeletes(_ ids: [String], inPrivateZone: Bool)
+    /// Deleted objects can't be looked up any more, so the caller gives their record IDs.
+    func recordDeletes(_ recordIDs: [CKRecord.ID])
 }
 
 @Observable
@@ -41,6 +41,7 @@ final class SyncManager: SyncChangeRecorder {
 
     @ObservationIgnored private let modelContext: ModelContext
     @ObservationIgnored private let stateURL: URL
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var engine: CKSyncEngine?
     @ObservationIgnored private lazy var container = CKContainer(identifier: AppConfig.cloudKitContainerID)
     @ObservationIgnored private let logger = Logger(subsystem: "com.edwintang.gifted", category: "Sync")
@@ -51,14 +52,25 @@ final class SyncManager: SyncChangeRecorder {
     @ObservationIgnored private var sentEditCount: [String: Int] = [:]
 
     private static let batchSize = 100
+    private static let initialFetchDoneKey = "syncInitialFetchDone"
+    private static let failedDeletesKey = "syncFailedDeletes"
 
     init(
         modelContext: ModelContext,
-        stateURL: URL = .applicationSupportDirectory.appending(path: "SyncEngineState.json")
+        stateURL: URL = .applicationSupportDirectory.appending(path: "SyncEngineState.json"),
+        defaults: UserDefaults = .standard
     ) {
         self.modelContext = modelContext
         self.stateURL = stateURL
-        self.lastSyncedAt = UserDefaults.standard.object(forKey: "lastSyncedAt") as? Date
+        self.defaults = defaults
+        self.lastSyncedAt = defaults.object(forKey: "lastSyncedAt") as? Date
+    }
+
+    /// Nothing is sent until a fresh engine has fetched what's already in iCloud, so a new
+    /// device doesn't upload its empty default list over (or beside) the user's real one.
+    private var hasFetchedOnce: Bool {
+        get { defaults.bool(forKey: Self.initialFetchDoneKey) }
+        set { defaults.set(newValue, forKey: Self.initialFetchDoneKey) }
     }
 
     // MARK: - Lifecycle
@@ -81,6 +93,7 @@ final class SyncManager: SyncChangeRecorder {
             stateSerialization: savedState,
             delegate: self
         )
+        if savedState == nil { hasFetchedOnce = false }
         let engine = CKSyncEngine(configuration)
         self.engine = engine
         if savedState == nil {
@@ -90,8 +103,10 @@ final class SyncManager: SyncChangeRecorder {
     }
 
     /// Fetches then sends immediately rather than waiting for the engine's own schedule.
+    /// Also retries anything that failed earlier (e.g. while iCloud storage was full).
     func syncNow() async {
         guard let engine else { return }
+        retryFailedChanges()
         do {
             try await engine.fetchChanges()
             try await engine.sendChanges()
@@ -145,11 +160,60 @@ final class SyncManager: SyncChangeRecorder {
 
         let share = try await fetchShare() ?? CKShare(recordZoneID: CloudSchema.zoneID)
         share[CKShare.SystemFieldKey.title] = ShareTitle.make(ownerName: ownerName)
+        // Invite-only, including shares made when "anyone with the link" was offered.
+        share.publicPermission = .none
         let results = try await database.modifyRecords(saving: [share], deleting: [], savePolicy: .changedKeys)
         guard let saved = try results.saveResults[share.recordID]?.get() as? CKShare else {
             throw CKError(.internalError)
         }
         return saved
+    }
+
+    // MARK: - Deleting everything
+
+    enum DeleteError: LocalizedError {
+        case iCloudUnavailable
+
+        var errorDescription: String? {
+            "Couldn't reach iCloud, so nothing was deleted. Check you're online and signed in, then try again."
+        }
+    }
+
+    /// Deletes this user's wishlists and the gift circles they organise, from iCloud and
+    /// this device. Deleting the wishlist zone also ends sharing with friends, and an
+    /// organiser's circle is deleted for every member. Throws, changing nothing, if
+    /// iCloud has data that can't be reached right now.
+    func deleteAllData() async throws {
+        await refreshAccountStatus()
+        switch account {
+        case .available:
+            let database = container.privateCloudDatabase
+            do {
+                let zoneIDs = try await database.allRecordZones().map(\.zoneID)
+                    .filter { $0 != CKRecordZone.default().zoneID }
+                if !zoneIDs.isEmpty {
+                    _ = try await database.modifyRecordZones(saving: [], deleting: zoneIDs)
+                }
+            } catch {
+                logger.error("Couldn't delete iCloud data: \(error)")
+                throw DeleteError.iCloudUnavailable
+            }
+        case .noAccount, .restricted:
+            break // Nothing in iCloud to delete.
+        case .temporarilyUnavailable, .unknown:
+            throw DeleteError.iCloudUnavailable
+        }
+        deleteAllLocalData()
+        circles.removeAllCircles(ownedByMe: true)
+        save()
+        failedDeletes = []
+        localEditCount = [:]
+        sentEditCount = [:]
+        lastError = nil
+        // Start over with a fresh engine, as if on a new device.
+        try? FileManager.default.removeItem(at: stateURL)
+        engine = nil
+        startEngine()
     }
 
     // MARK: - SyncChangeRecorder
@@ -159,21 +223,45 @@ final class SyncManager: SyncChangeRecorder {
         enqueue(ids.compactMap(store.recordID(forObjectID:)))
     }
 
-    func recordDeletes(_ ids: [String], inPrivateZone: Bool) {
-        guard let engine else { return }
-        let zone = CloudSchema.zoneID(isPrivate: inPrivateZone)
-        let recordIDs = ids.map { CloudSchema.recordID(for: $0, in: zone) }
+    func recordDeletes(_ recordIDs: [CKRecord.ID]) {
+        guard let engine, !recordIDs.isEmpty else { return }
         engine.state.remove(pendingRecordZoneChanges: recordIDs.map { .saveRecord($0) })
         engine.state.add(pendingRecordZoneChanges: recordIDs.map { .deleteRecord($0) })
     }
 
-    /// Queues saves, first making sure the private zone exists if any are private.
+    /// Queues saves, first making sure the private zone exists if any are private. A save
+    /// replaces any pending delete of the same record (e.g. a list made private and then
+    /// shared again before either change was sent).
     private func enqueue(_ recordIDs: [CKRecord.ID]) {
         guard let engine, !recordIDs.isEmpty else { return }
         if recordIDs.contains(where: { $0.zoneID == CloudSchema.privateZoneID }) {
             engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: CloudSchema.privateZoneID))])
         }
+        engine.state.remove(pendingRecordZoneChanges: recordIDs.map { .deleteRecord($0) })
         engine.state.add(pendingRecordZoneChanges: recordIDs.map { .saveRecord($0) })
+    }
+
+    /// Re-queues saves the engine gave up on, and deletes that failed. Unsynced objects
+    /// are still marked as needing upload; failed deletes are remembered separately.
+    private func retryFailedChanges() {
+        enqueue(store.unsyncedRecordIDs())
+        let failed = failedDeletes
+        guard !failed.isEmpty else { return }
+        failedDeletes = []
+        recordDeletes(failed)
+    }
+
+    private var failedDeletes: [CKRecord.ID] {
+        get {
+            (defaults.stringArray(forKey: Self.failedDeletesKey) ?? []).compactMap { entry in
+                let parts = entry.split(separator: "/", maxSplits: 1).map(String.init)
+                guard parts.count == 2 else { return nil }
+                return CKRecord.ID(recordName: parts[1], zoneID: CKRecordZone.ID(zoneName: parts[0]))
+            }
+        }
+        set {
+            defaults.set(newValue.map { "\($0.zoneID.zoneName)/\($0.recordName)" }, forKey: Self.failedDeletesKey)
+        }
     }
 
     // MARK: - State persistence
@@ -225,6 +313,8 @@ final class SyncManager: SyncChangeRecorder {
 
 extension SyncManager: CKSyncEngineDelegate {
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        // A replaced engine (after an account change) may still deliver late events.
+        guard syncEngine === engine else { return }
         switch event {
         case .stateUpdate(let update):
             saveState(update.stateSerialization)
@@ -244,10 +334,18 @@ extension SyncManager: CKSyncEngineDelegate {
         case .willFetchChanges, .willSendChanges:
             isSyncing = true
             lastError = nil
-        case .didFetchChanges, .didSendChanges:
+        case .didFetchChanges:
             isSyncing = false
             // The engine also cycles when it can't reach iCloud; only count real syncs.
-            if account == .available { lastSyncedAt = .now }
+            if account == .unknown { await refreshAccountStatus() }
+            guard account == .available else { break }
+            lastSyncedAt = .now
+            if !hasFetchedOnce {
+                hasFetchedOnce = true
+                finishInitialFetch(engine: syncEngine)
+            }
+        case .didSendChanges:
+            isSyncing = false
         case .willFetchRecordZoneChanges, .didFetchRecordZoneChanges:
             break
         @unknown default:
@@ -258,6 +356,7 @@ extension SyncManager: CKSyncEngineDelegate {
     func nextRecordZoneChangeBatch(
         _ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
+        guard syncEngine === engine, hasFetchedOnce else { return nil }
         let pending = syncEngine.state.pendingRecordZoneChanges.filter { context.options.scope.contains($0) }
         var recordsToSave: [CKRecord] = []
         var recordIDsToDelete: [CKRecord.ID] = []
@@ -293,10 +392,13 @@ extension SyncManager: CKSyncEngineDelegate {
     private func handleAccountChange(_ change: CKSyncEngine.Event.AccountChange, engine: CKSyncEngine) {
         switch change.changeType {
         case .signIn:
+            // Merge with what's already in this account before sending anything.
+            hasFetchedOnce = false
             reuploadEverything(engine: engine)
         case .signOut, .switchAccounts:
             // Local data belongs to the previous account.
             deleteAllLocalData()
+            failedDeletes = []
             circles.removeAllCircles(ownedByMe: true)
             save()
             try? FileManager.default.removeItem(at: stateURL)
@@ -306,6 +408,17 @@ extension SyncManager: CKSyncEngineDelegate {
             break
         }
         Task { await refreshAccountStatus() }
+    }
+
+    /// After a fresh engine's first fetch: drop a default list that turned out to be
+    /// unneeded, queue anything left, and send what was held back.
+    private func finishInitialFetch(engine: CKSyncEngine) {
+        if let unused = store.discardUnusedDefaultList() {
+            engine.state.remove(pendingRecordZoneChanges: [.saveRecord(unused)])
+            save()
+        }
+        enqueue(store.unsyncedRecordIDs())
+        Task { try? await engine.sendChanges() }
     }
 
     private func reuploadEverything(engine: CKSyncEngine) {
@@ -354,9 +467,13 @@ extension SyncManager: CKSyncEngineDelegate {
         circleStore.apply(modifications: records,
                           deletions: changes.deletions.map { ($0.recordID, $0.recordType) })
         defer { if !collector.events.isEmpty { onEvents?(collector.events) } }
-        store.apply(modifications: records,
-                    deletions: changes.deletions.map { ($0.recordID, $0.recordType) })
+        let followUp = store.apply(modifications: records,
+                                   deletions: changes.deletions.map { ($0.recordID, $0.recordType) })
         save()
+        // Moves made on other devices can leave edits from this one, and records in the
+        // wrong zone, to send to where they now belong.
+        enqueue(store.unsyncedRecordIDs())
+        recordDeletes(followUp.strandedRecordIDs)
     }
 
     // MARK: Sent changes
@@ -397,8 +514,22 @@ extension SyncManager: CKSyncEngineDelegate {
             }
         }
 
-        for (recordID, error) in sent.failedRecordDeletes where error.code != .unknownItem {
-            logger.error("Couldn't delete \(recordID.recordName): \(error)")
+        var failedDeletes: [CKRecord.ID] = []
+        for (recordID, error) in sent.failedRecordDeletes {
+            switch error.code {
+            case .unknownItem, .zoneNotFound:
+                break // Already gone.
+            case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable,
+                 .notAuthenticated, .operationCancelled, .requestRateLimited, .batchRequestFailed:
+                break // The engine retries these itself.
+            default:
+                // Kept so it's retried on the next sync; otherwise friends would keep seeing it.
+                logger.error("Couldn't delete \(recordID.recordName): \(error)")
+                failedDeletes.append(recordID)
+            }
+        }
+        if !failedDeletes.isEmpty {
+            self.failedDeletes = Array(Set(self.failedDeletes + failedDeletes))
         }
 
         if !missingZones.isEmpty {

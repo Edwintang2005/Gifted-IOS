@@ -66,6 +66,8 @@ final class CircleClaim {
     /// Who claimed it, or who started the split and will buy it.
     var memberID: String
     var memberName: String
+    /// Unique to this claim; its pledges carry it too. Empty on claims from before it existed.
+    var claimID: String = ""
     var isBought: Bool = false
     var createdAt: Date
     var cloudSystemFields: Data?
@@ -91,6 +93,8 @@ final class CircleContribution {
     var itemRecordName: String
     var memberID: String
     var memberName: String
+    /// The claim this pledge is towards.
+    var claimID: String = ""
     var amount: Decimal
     var currencyCode: String
     /// The contributor has paid their share to whoever is buying the gift.
@@ -128,9 +132,10 @@ nonisolated enum CircleKey {
 extension CircleClaim {
     var claimMode: ClaimMode { ClaimMode(rawValue: mode) ?? .solo }
 
-    /// This claim's contributions (only splits have any).
+    /// This claim's contributions (only splits have any). Pledges left over from an
+    /// earlier claim on the same gift have a different claim ID and are ignored.
     var contributions: [CircleContribution] {
-        (circle?.contributions ?? []).filter { $0.itemRecordName == itemRecordName }
+        (circle?.contributions ?? []).filter { $0.itemRecordName == itemRecordName && $0.claimID == claimID }
     }
 
     var pledgedTotal: Decimal {
@@ -144,6 +149,19 @@ extension CircleClaim {
 
 extension GiftCircle {
     var isOrganisedByMe: Bool { zoneOwnerName == CloudIdentityConstants.currentUserOwnerName }
+
+    /// The occasion's day in this user's calendar (see `OccasionDay`).
+    var occasionDay: Date? { occasionDate.map { OccasionDay.local($0) } }
+
+    /// Whether to show this circle to the user `me`. Fails closed: a circle someone else
+    /// organised is only shown once the user's identity is known and it isn't them the
+    /// circle is for. Circles the user organises are never about them.
+    func isVisible(to me: String?) -> Bool {
+        guard !isPlaceholder else { return false }
+        if isOrganisedByMe { return true }
+        guard let me else { return false }
+        return recipientOwnerName != me
+    }
 
     func claim(forItem itemRecordName: String) -> CircleClaim? {
         claims.first { $0.itemRecordName == itemRecordName }

@@ -39,12 +39,18 @@ protocol CircleCloud {
 enum CircleError: LocalizedError, Equatable {
     case notSignedIn
     case alreadyClaimed(by: String)
+    /// The gift was released and claimed again by someone else since this device saw it.
+    case claimChanged(by: String)
+    /// The claim has been released (e.g. a split cancelled) since this device saw it.
+    case claimGone
     case unavailable(String)
 
     var errorDescription: String? {
         switch self {
         case .notSignedIn: "Sign in to iCloud to use gift circles."
         case .alreadyClaimed(let name): "\(name) has already claimed this gift."
+        case .claimChanged(let name): "\(name) has claimed this gift since, so nothing was changed."
+        case .claimGone: "This gift isn't claimed any more."
         case .unavailable(let message): message
         }
     }
@@ -81,7 +87,8 @@ final class CircleService {
             try await cloud.createZone(zoneID)
             let circleRecord = CircleRecordBuilder.circle(
                 zoneID: zoneID, recipientOwnerName: friend.ownerName, recipientName: friend.displayName,
-                occasion: occasion, occasionDate: occasionDate, organiserID: me, organiserName: myName)
+                occasion: occasion, occasionDate: occasionDate.map { OccasionDay.stored($0) },
+                organiserID: me, organiserName: myName)
             let share = CKShare(recordZoneID: zoneID)
             share[CKShare.SystemFieldKey.title] = CircleSchema.shareTitle
             share.publicPermission = .none // Invite-only, so a forwarded link can't reach the recipient.
@@ -147,23 +154,61 @@ final class CircleService {
         let claim = CircleRecordBuilder.claim(zoneID: zoneID, gift: gift, mode: .split,
                                               memberID: me, memberName: myName)
         let pledge = CircleRecordBuilder.contribution(
-            zoneID: zoneID, itemRecordName: gift.itemRecordName, amount: myAmount,
+            zoneID: zoneID, itemRecordName: gift.itemRecordName,
+            claimID: claim[CircleSchema.Field.claimID] as? String ?? "", amount: myAmount,
             currencyCode: gift.currencyCode, memberID: me, memberName: myName)
         try await saveNewClaim(claim, alongside: [pledge], in: circle)
     }
 
-    /// Chips in to a split, or changes this user's pledge.
+    /// Chips in to a split, or changes this user's pledge. Saved together with the claim,
+    /// so it fails rather than leave a pledge to a split that's been cancelled.
     func pledge(_ amount: Decimal, to claim: CircleClaim, myName: String) async throws {
         let me = try requireMe()
         guard let circle = claim.circle else { return }
-        let existing = claim.contributions.first { $0.memberID == me }
-        let record = CircleRecordBuilder.contribution(
-            zoneID: zoneID(of: circle), itemRecordName: claim.itemRecordName, amount: amount,
-            currencyCode: claim.currencyCode, memberID: me, memberName: myName,
-            existingSystemFields: existing?.cloudSystemFields)
-        try await save(record, in: circle) { server in
-            server[CircleSchema.Field.amount] = DecimalField.encode(amount)
+        let database = CircleDatabase(zoneOwnerName: circle.zoneOwnerName)
+        var claimRecord = try confirmationRecord(for: claim)
+        var pledgeRecord = CircleRecordBuilder.contribution(
+            zoneID: zoneID(of: circle), itemRecordName: claim.itemRecordName, claimID: claim.claimID,
+            amount: amount, currencyCode: claim.currencyCode, memberID: me, memberName: myName,
+            existingSystemFields: claim.contributions.first { $0.memberID == me }?.cloudSystemFields)
+
+        // One retry: someone else's pledge or "bought" may have changed the claim, or
+        // another of this user's devices their pledge.
+        for attempt in 0..<2 {
+            let results: [CKRecord.ID: Result<CKRecord, Error>]
+            do {
+                results = try await cloud.save([claimRecord, pledgeRecord], in: database, atomically: true)
+            } catch {
+                throw Self.friendly(error)
+            }
+            if case .failure(let error) = results[claimRecord.recordID] {
+                do {
+                    claimRecord = try retryableClaim(after: error, for: claim, attempt: attempt)
+                } catch CircleError.claimGone {
+                    try forgetClaim(claim, in: circle)
+                    throw CircleError.unavailable("This split has been cancelled, so your pledge wasn't saved.")
+                }
+                if case .failure(let pledgeError as CKError) = results[pledgeRecord.recordID],
+                   pledgeError.code == .serverRecordChanged, let server = pledgeError.serverRecord {
+                    server[CircleSchema.Field.amount] = DecimalField.encode(amount)
+                    pledgeRecord = server
+                }
+                continue
+            }
+            if case .failure(let error as CKError) = results[pledgeRecord.recordID] {
+                guard error.code == .serverRecordChanged, let server = error.serverRecord, attempt == 0 else {
+                    throw Self.friendly(error)
+                }
+                server[CircleSchema.Field.amount] = DecimalField.encode(amount)
+                pledgeRecord = server
+                claimRecord = try confirmationRecord(for: claim)
+                continue
+            }
+            for result in results.values { store.upsert(try result.get()) }
+            try context.save()
+            return
         }
+        throw CircleError.unavailable("The split kept changing. Please try again.")
     }
 
     /// Takes back this user's pledge. A split nobody is pledging to any more is removed.
@@ -172,34 +217,113 @@ final class CircleService {
         guard let circle = claim.circle, let mine = claim.contributions.first(where: { $0.memberID == me })
         else { return }
         let zoneID = zoneID(of: circle)
-        var toDelete = [CKRecord.ID(recordName: mine.recordName, zoneID: zoneID)]
+        let pledgeID = CKRecord.ID(recordName: mine.recordName, zoneID: zoneID)
         if claim.contributions.count == 1 {
-            toDelete.append(CKRecord.ID(recordName: claim.recordName, zoneID: zoneID))
+            try await release(claim)
+        } else {
+            try await delete([pledgeID], in: circle)
         }
-        try await delete(toDelete, in: circle)
     }
 
-    /// Un-claims a gift, removing every pledge towards it.
+    /// Un-claims a gift, removing every pledge towards it. First confirms the claim on
+    /// the server is still the one shown here: a device that hasn't caught up mustn't
+    /// delete a newer claim someone else has made on the same gift.
     func release(_ claim: CircleClaim) async throws {
         guard let circle = claim.circle else { return }
         let zoneID = zoneID(of: circle)
-        let ids = [CKRecord.ID(recordName: claim.recordName, zoneID: zoneID)]
-            + claim.contributions.map { CKRecord.ID(recordName: $0.recordName, zoneID: zoneID) }
-        try await delete(ids, in: circle)
+        let claimRecordID = CKRecord.ID(recordName: claim.recordName, zoneID: zoneID)
+        let pledgeIDs = claim.contributions.map { CKRecord.ID(recordName: $0.recordName, zoneID: zoneID) }
+        do {
+            try await confirmClaim(claim)
+        } catch CircleError.claimGone {
+            // Already released elsewhere; just tidy up.
+            if !pledgeIDs.isEmpty { try await delete(pledgeIDs, in: circle) }
+            try forgetClaim(claim, in: circle)
+            return
+        }
+        try await delete([claimRecordID] + pledgeIDs, in: circle)
+    }
+
+    private func forgetClaim(_ claim: CircleClaim, in circle: GiftCircle) throws {
+        let recordID = CKRecord.ID(recordName: claim.recordName, zoneID: zoneID(of: circle))
+        store.apply(modifications: [], deletions: [(recordID, CircleSchema.RecordType.claim)])
+        try context.save()
     }
 
     func setBought(_ claim: CircleClaim, _ bought: Bool) async throws {
         guard let circle = claim.circle, let fields = claim.cloudSystemFields,
               let record = CKRecord.fromSystemFields(fields) else { return }
         record[CircleSchema.Field.isBought] = bought
-        try await save(record, in: circle) { $0[CircleSchema.Field.isBought] = bought }
+        let claimID = claim.claimID
+        try await save(record, in: circle) { server in
+            // Only reapply to the same claim, not a newer one on the same gift.
+            guard (server[CircleSchema.Field.claimID] as? String ?? "") == claimID else { return false }
+            server[CircleSchema.Field.isBought] = bought
+            return true
+        }
     }
 
     func setPaid(_ contribution: CircleContribution, _ paid: Bool) async throws {
         guard let circle = contribution.circle, let fields = contribution.cloudSystemFields,
               let record = CKRecord.fromSystemFields(fields) else { return }
         record[CircleSchema.Field.isPaid] = paid
-        try await save(record, in: circle) { $0[CircleSchema.Field.isPaid] = paid }
+        try await save(record, in: circle) { server in
+            server[CircleSchema.Field.isPaid] = paid
+            return true
+        }
+    }
+
+    // MARK: - Confirming a claim
+
+    /// The claim as last seen here, set to save only if the server's copy is unchanged.
+    /// Saving it rewrites a value it already has, so the save is a check, not a change.
+    private func confirmationRecord(for claim: CircleClaim) throws -> CKRecord {
+        guard let fields = claim.cloudSystemFields, let record = CKRecord.fromSystemFields(fields) else {
+            throw CircleError.unavailable("This gift's claim hasn't finished syncing. Please try again.")
+        }
+        record[CircleSchema.Field.claimID] = claim.claimID
+        return record
+    }
+
+    /// Checks the claim on the server is still this one (it may have been changed, e.g.
+    /// marked bought, which is fine). Throws `claimGone` if it was released, or
+    /// `claimChanged` if someone else has claimed the gift since.
+    private func confirmClaim(_ claim: CircleClaim) async throws {
+        guard let circle = claim.circle else { return }
+        let database = CircleDatabase(zoneOwnerName: circle.zoneOwnerName)
+        var record = try confirmationRecord(for: claim)
+        for attempt in 0..<2 {
+            do {
+                store.upsert(try await saveOne(record, in: database))
+                try context.save()
+                return
+            } catch {
+                record = try retryableClaim(after: error, for: claim, attempt: attempt)
+            }
+        }
+    }
+
+    /// After a failed save of a claim: the server's version to try again with if it's
+    /// still the same claim, otherwise the reason to give up.
+    private func retryableClaim(after error: Error, for claim: CircleClaim, attempt: Int) throws -> CKRecord {
+        guard let ckError = error as? CKError else { throw Self.friendly(error) }
+        switch ckError.code {
+        case .unknownItem:
+            throw CircleError.claimGone
+        case .serverRecordChanged:
+            guard let server = ckError.serverRecord else { throw Self.friendly(error) }
+            guard (server[CircleSchema.Field.claimID] as? String ?? "") == claim.claimID else {
+                // Released and claimed again by someone else: show theirs.
+                store.upsert(server)
+                try? context.save()
+                throw CircleError.claimChanged(by: server[CircleSchema.Field.memberName] as? String ?? "Someone")
+            }
+            guard attempt == 0 else { throw Self.friendly(error) }
+            server[CircleSchema.Field.claimID] = claim.claimID
+            return server
+        default:
+            throw Self.friendly(error)
+        }
     }
 
     // MARK: - Saving
@@ -233,13 +357,17 @@ final class CircleService {
 
     /// Saves an update. If someone changed the record meanwhile, reapplies this change
     /// to their version and tries once more.
-    private func save(_ record: CKRecord, in circle: GiftCircle, reapply: (CKRecord) -> Void) async throws {
+    private func save(_ record: CKRecord, in circle: GiftCircle, reapply: (CKRecord) -> Bool) async throws {
         let database = CircleDatabase(zoneOwnerName: circle.zoneOwnerName)
         do {
             store.upsert(try await saveOne(record, in: database))
         } catch let error as CKError where error.code == .serverRecordChanged {
             guard let server = error.serverRecord else { throw Self.friendly(error) }
-            reapply(server)
+            guard reapply(server) else {
+                store.upsert(server)
+                try? context.save()
+                throw CircleError.claimChanged(by: server[CircleSchema.Field.memberName] as? String ?? "Someone")
+            }
             do {
                 store.upsert(try await saveOne(server, in: database))
             } catch {

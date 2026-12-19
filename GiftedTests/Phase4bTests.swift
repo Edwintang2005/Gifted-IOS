@@ -48,7 +48,11 @@ struct PrivateListTests {
         #expect(Set(spy.deleted) == [list.id, item.id])
         #expect(spy.deletedFromPrivate.isEmpty)             // deleted from the shared zone
         #expect(Set(spy.saved) == [list.id, item.id])       // created in the private zone
-        #expect(list.cloudSystemFields == nil && item.cloudSystemFields == nil)
+        // The old copies' system fields are kept (they say where the old copy is), and
+        // the records sent are brand new ones in the private zone.
+        #expect(list.serverRecordID?.zoneID == CloudSchema.zoneID)
+        #expect(list.makeRecord().recordChangeTag == nil)
+        #expect(list.makeRecord().recordID.zoneID == CloudSchema.privateZoneID)
         #expect(item.imageNeedsUpload)                       // a new record needs its photo
         #expect(store.recordID(forObjectID: item.id)?.zoneID == CloudSchema.privateZoneID)
     }
@@ -130,6 +134,9 @@ struct ArchiveTests {
         let list = library.createWishlist(named: "Birthday 2026")
         library.setArchived(list, true)
         #expect(spy.saved.filter { $0 == list.id }.count == 2)
+        // Archived lists move to the never-shared zone, like private ones.
+        #expect(list.zoneID == CloudSchema.privateZoneID)
+        #expect(spy.deleted == [list.id] && spy.deletedFromPrivate.isEmpty)
 
         let friendCopy = FriendWishlist(ownerName: "_me", recordName: list.id)
         friendCopy.apply(list.makeRecord())

@@ -40,8 +40,8 @@ nonisolated enum UpcomingOccasions {
                                     title: "\(friend.displayName)\u{2019}s \(list.name)", date: date, claimedCount: nil)
         }
         let circles = ((try? context.fetch(FetchDescriptor<GiftCircle>())) ?? []).compactMap { circle -> UpcomingOccasion? in
-            guard !circle.isPlaceholder, circle.recipientOwnerName != me,
-                  let date = circle.occasionDate, Occasion.daysUntil(date, now: now) >= 0
+            guard circle.isVisible(to: me), let date = circle.occasionDay,
+                  Occasion.daysUntil(date, now: now) >= 0
             else { return nil }
             return UpcomingOccasion(id: circle.key, recipientOwnerName: circle.recipientOwnerName,
                                     title: circle.title, date: date, claimedCount: circle.claims.count)

@@ -41,10 +41,10 @@ struct CircleStoreTests {
         let zone = circleZone()
         store.apply(modifications: [
             circleRecord(zone: zone),
-            CircleRecordBuilder.claim(zoneID: zone, gift: gift(), mode: .split, memberID: "_bob", memberName: "Bob"),
-            CircleRecordBuilder.contribution(zoneID: zone, itemRecordName: "scarf", amount: 40,
+            CircleRecordBuilder.claim(zoneID: zone, gift: gift(), mode: .split, memberID: "_bob", memberName: "Bob", claimID: ""),
+            CircleRecordBuilder.contribution(zoneID: zone, itemRecordName: "scarf", claimID: "", amount: 40,
                                              currencyCode: "AUD", memberID: "_bob", memberName: "Bob"),
-            CircleRecordBuilder.contribution(zoneID: zone, itemRecordName: "scarf", amount: 25,
+            CircleRecordBuilder.contribution(zoneID: zone, itemRecordName: "scarf", claimID: "", amount: 25,
                                              currencyCode: "AUD", memberID: "_carol", memberName: "Carol"),
         ], deletions: [])
         try context.save()
@@ -86,14 +86,50 @@ struct CircleStoreTests {
         #expect(((try? context.fetchCount(FetchDescriptor<CircleClaim>())) ?? -1) == 0)
     }
 
-    @Test func circlesAboutMeAreHiddenEvenBeforeIdentityIsKnown() throws {
-        // Stored while the user's identity was unknown...
-        CircleStore(context: context, myUserRecordName: nil)
-            .apply(modifications: [circleRecord(zone: circleZone(), recipient: me)], deletions: [])
+    @Test func othersCirclesStayHiddenUntilIdentityIsKnown() throws {
+        // Stored while the user's identity was unknown: it might be about them, so it
+        // isn't shown, and it raises no notifications.
+        let collector = GiftEventCollector()
+        var unknown = CircleStore(context: context, myUserRecordName: nil)
+        unknown.events = collector
+        let zone = circleZone()
+        unknown.apply(modifications: [circleRecord(zone: zone, recipient: me)], deletions: [])
+        unknown.apply(modifications: [
+            CircleRecordBuilder.claim(zoneID: zone, gift: gift(), mode: .solo, memberID: "_bob", memberName: "Bob"),
+        ], deletions: [])
         try context.save()
-        // ...but never shown once it is.
+        #expect(allCircles().visible(to: nil).isEmpty)
+        #expect(collector.events.isEmpty)
+
+        // Once known, a circle about the user is never shown; one about someone else is.
         #expect(allCircles().visible(to: me).isEmpty)
+        #expect(allCircles().visible(to: "_someoneElse").count == 1)
+    }
+
+    @Test func myOwnCirclesShowWithoutIdentity() throws {
+        let mine = CKRecordZone.ID(zoneName: "Circle-mine", ownerName: CloudIdentityConstants.currentUserOwnerName)
+        CircleStore(context: context, myUserRecordName: nil)
+            .apply(modifications: [circleRecord(zone: mine)], deletions: [])
+        try context.save()
         #expect(allCircles().visible(to: nil).count == 1)
+    }
+
+    @Test func pledgesToAnEarlierClaimDontCountTowardsANewOne() throws {
+        let zone = circleZone()
+        store.apply(modifications: [
+            circleRecord(zone: zone),
+            CircleRecordBuilder.claim(zoneID: zone, gift: gift(), mode: .split, memberID: "_bob", memberName: "Bob",
+                                      claimID: "new"),
+            // Left over from a split that was cancelled before this device saw it.
+            CircleRecordBuilder.contribution(zoneID: zone, itemRecordName: "scarf", claimID: "old", amount: 60,
+                                             currencyCode: "AUD", memberID: "_carol", memberName: "Carol"),
+            CircleRecordBuilder.contribution(zoneID: zone, itemRecordName: "scarf", claimID: "new", amount: 20,
+                                             currencyCode: "AUD", memberID: "_bob", memberName: "Bob"),
+        ], deletions: [])
+        try context.save()
+        let claim = try #require(store.circle(key: zone.circleKey)?.claim(forItem: "scarf"))
+        #expect(claim.pledgedTotal == 20)
+        #expect(claim.contributions.map(\.memberName) == ["Bob"])
     }
 
     @Test func recordsInDifferentCirclesDontCollide() throws {
@@ -147,6 +183,8 @@ final class FakeCircleCloud: CircleCloud {
     var deleted: [CKRecord.ID] = []
     var deletedZones: [CKRecordZone.ID] = []
     var conflicts: [CKRecord.ID: CKRecord] = [:]
+    /// Records that have been deleted on the server: saving them fails.
+    var missing: Set<CKRecord.ID> = []
     var failure: Error?
 
     func createZone(_ zoneID: CKRecordZone.ID) async throws {
@@ -161,10 +199,12 @@ final class FakeCircleCloud: CircleCloud {
     func save(_ records: [CKRecord], in database: CircleDatabase, atomically: Bool) async throws
         -> [CKRecord.ID: Result<CKRecord, Error>] {
         if let failure { throw failure }
-        let conflicting = records.filter { conflicts[$0.recordID] != nil }
+        let conflicting = records.filter { conflicts[$0.recordID] != nil || missing.contains($0.recordID) }
         var results: [CKRecord.ID: Result<CKRecord, Error>] = [:]
         for record in records {
-            if let server = conflicts.removeValue(forKey: record.recordID) {
+            if missing.contains(record.recordID) {
+                results[record.recordID] = .failure(CKError(.unknownItem))
+            } else if let server = conflicts.removeValue(forKey: record.recordID) {
                 results[record.recordID] = .failure(CKError(.serverRecordChanged,
                                                             userInfo: [CKRecordChangedErrorServerRecordKey: server]))
             } else if atomically && !conflicting.isEmpty {
@@ -267,6 +307,59 @@ struct CircleServiceTests {
         }
         let error = CircleService.friendly(CKError(.networkUnavailable))
         #expect(error.localizedDescription.contains("offline"))
+    }
+
+    @Test func releasingChecksTheClaimIsStillMine() async throws {
+        try await service.claim(gift(), in: circle, myName: "Me")
+        let claim = try #require(circle.claim(forItem: "scarf"))
+        // Meanwhile, on another device, I released it and Carol claimed the gift.
+        let carols = CircleRecordBuilder.claim(zoneID: circleZone(), gift: gift(), mode: .solo,
+                                               memberID: "_carol", memberName: "Carol")
+        cloud.conflicts[carols.recordID] = carols
+
+        await #expect(throws: CircleError.claimChanged(by: "Carol")) {
+            try await service.release(claim)
+        }
+        #expect(cloud.deleted.isEmpty)
+        #expect(circle.claim(forItem: "scarf")?.memberName == "Carol")
+    }
+
+    @Test func releasingAfterAnotherDeviceChangedMyClaimStillWorks() async throws {
+        try await service.claim(gift(), in: circle, myName: "Me")
+        let claim = try #require(circle.claim(forItem: "scarf"))
+        // My other device marked it bought: same claim, newer version.
+        let server = try #require(cloud.saved[CKRecord.ID(recordName: claim.recordName, zoneID: circleZone())])
+        cloud.conflicts[server.recordID] = server
+
+        try await service.release(claim)
+        #expect(cloud.deleted.map(\.recordName) == [claim.recordName])
+        #expect(circle.claim(forItem: "scarf") == nil)
+    }
+
+    @Test func pledgingToACancelledSplitFails() async throws {
+        try await service.startSplit(gift(), in: circle, myAmount: 30, myName: "Me")
+        let claim = try #require(circle.claim(forItem: "scarf"))
+        let claimID = CKRecord.ID(recordName: claim.recordName, zoneID: circleZone())
+        cloud.saved = [:]
+        cloud.missing = [claimID]
+
+        await #expect(throws: CircleError.self) {
+            try await service.pledge(50, to: claim, myName: "Me")
+        }
+        #expect(cloud.saved.isEmpty)
+        #expect(circle.claim(forItem: "scarf") == nil)
+    }
+
+    @Test func newSplitsGetTheirOwnPledgeRecords() async throws {
+        try await service.startSplit(gift(), in: circle, myAmount: 30, myName: "Me")
+        let first = try #require(circle.claim(forItem: "scarf"))
+        let firstPledge = try #require(first.contributions.first?.recordName)
+        let firstID = first.claimID
+        try await service.release(first)
+        try await service.startSplit(gift(), in: circle, myAmount: 30, myName: "Me")
+        let second = try #require(circle.claim(forItem: "scarf"))
+        #expect(!second.claimID.isEmpty && firstID != second.claimID)
+        #expect(second.contributions.first?.recordName != firstPledge)
     }
 
     @Test func leavingRemovesTheCircle() async throws {

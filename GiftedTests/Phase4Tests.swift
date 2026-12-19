@@ -163,15 +163,15 @@ struct NotificationEventTests {
         // Later: Carol starts a split, then it's fully pledged; my own claim isn't news.
         let book = GiftSnapshot(itemRecordName: "book", title: "Book", price: 40, currencyCode: "AUD")
         store.apply(modifications: [
-            CircleRecordBuilder.claim(zoneID: circleZone, gift: book, mode: .split, memberID: "_carol", memberName: "Carol"),
-            CircleRecordBuilder.contribution(zoneID: circleZone, itemRecordName: "book", amount: 10,
+            CircleRecordBuilder.claim(zoneID: circleZone, gift: book, mode: .split, memberID: "_carol", memberName: "Carol", claimID: ""),
+            CircleRecordBuilder.contribution(zoneID: circleZone, itemRecordName: "book", claimID: "", amount: 10,
                                              currencyCode: "AUD", memberID: "_carol", memberName: "Carol"),
             CircleRecordBuilder.claim(zoneID: circleZone,
                                       gift: GiftSnapshot(itemRecordName: "hat", title: "Hat", price: 20, currencyCode: "AUD"),
                                       mode: .solo, memberID: "_me", memberName: "Me"),
         ], deletions: [])
         store.apply(modifications: [
-            CircleRecordBuilder.contribution(zoneID: circleZone, itemRecordName: "book", amount: 30,
+            CircleRecordBuilder.contribution(zoneID: circleZone, itemRecordName: "book", claimID: "", amount: 30,
                                              currencyCode: "AUD", memberID: "_bob", memberName: "Bob"),
         ], deletions: [])
 

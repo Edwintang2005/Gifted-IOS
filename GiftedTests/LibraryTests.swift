@@ -11,12 +11,15 @@ import Testing
 
 final class RecorderSpy: SyncChangeRecorder {
     var saved: [String] = []
+    var deletedRecordIDs: [CKRecord.ID] = []
+    /// Record names of deletes in any zone, and of those in the private zone.
     var deleted: [String] = []
     var deletedFromPrivate: [String] = []
     func recordSaves(_ ids: [String]) { saved += ids }
-    func recordDeletes(_ ids: [String], inPrivateZone: Bool) {
-        deleted += ids
-        if inPrivateZone { deletedFromPrivate += ids }
+    func recordDeletes(_ recordIDs: [CKRecord.ID]) {
+        deletedRecordIDs += recordIDs
+        deleted += recordIDs.map(\.recordName)
+        deletedFromPrivate += recordIDs.filter { $0.zoneID == CloudSchema.privateZoneID }.map(\.recordName)
     }
 }
 

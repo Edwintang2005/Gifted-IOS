@@ -37,7 +37,7 @@ struct ShareWishlistsSheet: View {
                         Text("Share your wishlists")
                             .font(.title2.bold())
                             .foregroundStyle(Color.brandInk)
-                        Text("Friends you invite can see your wishlists (names, photos, prices and links), except any you've made private or archived. They can't change anything, and you can stop sharing at any time.")
+                        Text("Friends you invite can see your wishlists (names, photos, prices and links), except any you've made private or archived. Invites only work for the people you send them to, friends can't change anything, and you can stop sharing at any time.")
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 6)
@@ -127,8 +127,9 @@ struct ShareWishlistsSheet: View {
 enum CloudSharingPresenter {
     private static var activeDelegate: SharingDelegate?
 
-    /// Wishlists: friends get read-only access, via invite or anyone with the link.
-    static let wishlistPermissions: UICloudSharingController.PermissionOptions = [.allowReadOnly, .allowPrivate, .allowPublic]
+    /// Wishlists: invited friends get read-only access. No "anyone with the link": a
+    /// forwarded link would show every list, photos and notes included, to strangers.
+    static let wishlistPermissions: UICloudSharingController.PermissionOptions = [.allowReadOnly, .allowPrivate]
     /// Gift circles: members can claim and pledge, and only invited people can join, so a
     /// forwarded link can't reach the person the gifts are for.
     static let circlePermissions: UICloudSharingController.PermissionOptions = [.allowReadWrite, .allowPrivate]

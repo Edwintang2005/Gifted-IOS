@@ -55,7 +55,7 @@ struct CircleView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.brandAccent)
                     GradientTitle(text: "For \(circle.recipientName)")
-                    if let date = circle.occasionDate {
+                    if let date = circle.occasionDay {
                         Text("\(date.formatted(.dateTime.weekday(.wide).day().month())) \u{00B7} \(Occasion.countdown(to: date))")
                             .foregroundStyle(.secondary)
                     }
@@ -141,7 +141,7 @@ struct CircleView: View {
     private var mySummary: String? {
         guard let me else { return nil }
         let mySolo = claims.filter { $0.claimMode == .solo && $0.memberID == me }
-        let myPledges = circle.contributions.filter { $0.memberID == me }
+        let myPledges = claims.flatMap(\.contributions).filter { $0.memberID == me }
         guard !mySolo.isEmpty || !myPledges.isEmpty else { return nil }
 
         var parts: [String] = []

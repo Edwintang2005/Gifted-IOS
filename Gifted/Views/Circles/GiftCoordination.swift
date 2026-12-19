@@ -49,9 +49,10 @@ enum GiftStatus: Equatable {
 }
 
 extension Sequence where Element == GiftCircle {
-    /// Circles to show this user: real ones, never a circle about the user themselves.
+    /// Circles to show this user: real ones, never a circle about the user themselves,
+    /// and none of other people's while the user's identity is unknown.
     func visible(to me: String?) -> [GiftCircle] {
-        filter { !$0.isPlaceholder && (me == nil || $0.recipientOwnerName != me) }
+        filter { $0.isVisible(to: me) }
     }
 }
 
@@ -167,7 +168,7 @@ struct GiftCoordinationSection: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.brandInk)
                 Spacer()
-                if let date = circle.occasionDate {
+                if let date = circle.occasionDay {
                     Text(date, format: .dateTime.day().month())
                         .font(.footnote)
                         .foregroundStyle(.secondary)

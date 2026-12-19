@@ -6,12 +6,18 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import WidgetKit
 
 struct SettingsView: View {
     @Environment(SyncManager.self) private var sync
+    @Environment(FriendsSync.self) private var friends
     @Environment(Notifier.self) private var notifier
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
+
+    @State private var confirmingDeleteAll = false
+    @State private var isDeletingAll = false
+    @State private var deleteAllError: String?
 
     var body: some View {
         NavigationStack {
@@ -57,7 +63,11 @@ struct SettingsView: View {
 
                 Section("About") {
                     LabeledContent("Version", value: Bundle.main.versionString)
+                    Link("Privacy Policy", destination: AppConfig.privacyPolicyURL)
+                    Link("Help & Feedback", destination: AppConfig.supportURL)
                 }
+
+                deleteAllSection
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -70,6 +80,57 @@ struct SettingsView: View {
                 await sync.refreshAccountStatus()
                 await notifier.refreshStatus()
             }
+            .confirmationDialog("Delete all your Gifted data?", isPresented: $confirmingDeleteAll,
+                                titleVisibility: .visible) {
+                Button("Delete Everything", role: .destructive) { deleteAll() }
+            } message: {
+                Text("This deletes your wishlists and gifts from this iPhone and iCloud, and stops sharing them with friends. Gift circles you organised are deleted for everyone in them, and you'll leave friends\u{2019} lists and circles. This can\u{2019}t be undone.")
+            }
+        }
+    }
+
+    private var deleteAllSection: some View {
+        Section {
+            Button(role: .destructive) {
+                confirmingDeleteAll = true
+            } label: {
+                HStack {
+                    Text("Delete All My Data")
+                    if isDeletingAll {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(isDeletingAll)
+        } footer: {
+            if let deleteAllError {
+                Text(deleteAllError).foregroundStyle(.red)
+            } else {
+                Text("Removes everything Gifted has stored for you, here and in iCloud.")
+            }
+        }
+    }
+
+    private func deleteAll() {
+        isDeletingAll = true
+        deleteAllError = nil
+        Task {
+            defer { isDeletingAll = false }
+            do {
+                // Leave others' shares first: if that fails, nothing of the user's is gone.
+                try await friends.leaveEverything()
+                try await sync.deleteAllData()
+            } catch {
+                deleteAllError = error.localizedDescription
+                return
+            }
+            notifier.removeAll()
+            for key in ["profileName", "selectedWishlistID"] {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            WidgetCenter.shared.reloadAllTimelines()
+            dismiss()
         }
     }
 

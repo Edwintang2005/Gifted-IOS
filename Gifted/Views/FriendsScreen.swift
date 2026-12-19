@@ -134,12 +134,12 @@ struct FriendsScreen: View {
 extension FriendsScreen {
     private var circles: [GiftCircle] {
         allCircles.visible(to: identity.userRecordName)
-            .sorted { ($0.occasionDate ?? .distantFuture) < ($1.occasionDate ?? .distantFuture) }
+            .sorted { ($0.occasionDay ?? .distantFuture) < ($1.occasionDay ?? .distantFuture) }
     }
 
     /// Circles whose occasion was more than a day ago are tucked away.
     private func isPast(_ circle: GiftCircle) -> Bool {
-        guard let date = circle.occasionDate else { return false }
+        guard let date = circle.occasionDay else { return false }
         return Occasion.daysUntil(date) < -1
     }
 
@@ -171,7 +171,7 @@ private struct CircleRow: View {
 
     private var subtitle: String {
         let claimed = "\(circle.claims.count) claimed"
-        guard let date = circle.occasionDate else { return claimed }
+        guard let date = circle.occasionDay else { return claimed }
         return "\(Occasion.countdown(to: date)) \u{00B7} \(claimed)"
     }
 }

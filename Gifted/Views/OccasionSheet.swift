@@ -47,7 +47,7 @@ struct OccasionSheet: View {
             }
             .onAppear {
                 hasDate = list.occasionDate != nil
-                date = list.occasionDate ?? .now
+                date = list.occasionDate.map { OccasionDay.local($0) } ?? .now
                 repeatsYearly = list.occasionRepeatsYearly
             }
         }

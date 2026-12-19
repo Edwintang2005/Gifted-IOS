@@ -37,7 +37,15 @@ struct GiftedApp: App {
         }
         let sync = SyncManager(modelContext: container.mainContext)
         let library = Library(context: container.mainContext, sync: sync)
+        #if DEBUG
+        // Sample circles are organised by "someone else", so are only shown once there's
+        // an identity; simulators often have none.
+        let sampleIdentity = ProcessInfo.processInfo.arguments.contains("-seedSampleData")
+            ? UserDefaults.standard.string(forKey: AppConfig.userRecordNameKey) ?? "_sample_me" : nil
+        let identity = CloudIdentity(userRecordName: sampleIdentity)
+        #else
         let identity = CloudIdentity()
+        #endif
         let friends = FriendsSync(modelContext: container.mainContext, identity: identity)
         let circles = CircleService(context: container.mainContext, cloud: LiveCircleCloud(), identity: identity)
         let notifier = Notifier()
@@ -50,6 +58,13 @@ struct GiftedApp: App {
         friends.onEvents = { events in
             notifier.post(events)
             WidgetCenter.shared.reloadAllTimelines()
+        }
+        // Circles about the user are left as soon as it's known who the user is, and
+        // everything showing circles is refreshed whenever that changes.
+        identity.onChange = { me in
+            friends.leaveCirclesAboutMe()
+            WidgetCenter.shared.reloadAllTimelines()
+            Task { await notifier.rescheduleOccasionReminders(context: container.mainContext, me: me) }
         }
 
         #if DEBUG

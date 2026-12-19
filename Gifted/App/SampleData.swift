@@ -31,7 +31,7 @@ enum SampleData {
             if index == 0 { item.isMostWanted = true }
             if index == 3 { item.quantity = 2 }
         }
-        main.occasionDate = Calendar.current.date(byAdding: .day, value: 61, to: .now)
+        main.occasionDate = Calendar.current.date(byAdding: .day, value: 61, to: .now).map { OccasionDay.stored($0) }
         library.addItem(ItemDraft(title: "Hiking boots", price: 249, currencyCode: "AUD"), to: birthday)
     }
 
@@ -47,7 +47,7 @@ enum SampleData {
                                       createdAt: .now.addingTimeInterval(offset))
             context.insert(list)
             list.friend = friend
-            if name == "Birthday" { list.occasionDate = Calendar.current.date(byAdding: .day, value: 23, to: .now) }
+            if name == "Birthday" { list.occasionDate = Calendar.current.date(byAdding: .day, value: 23, to: .now).map { OccasionDay.stored($0) } }
             return list
         }
         let gifts: [(String, Decimal?, Color, Int)] = [
@@ -79,7 +79,7 @@ enum SampleData {
         circle.recipientOwnerName = "_sample_friend"
         circle.recipientName = "Sam Lee"
         circle.occasion = "Birthday"
-        circle.occasionDate = Calendar.current.date(byAdding: .day, value: 23, to: .now)
+        circle.occasionDate = Calendar.current.date(byAdding: .day, value: 23, to: .now).map { OccasionDay.stored($0) }
         circle.organiserID = "_sample_organiser"
         circle.organiserName = "Jordan"
         circle.memberNames = ["Jordan Park", "Priya Shah"]
